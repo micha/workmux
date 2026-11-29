@@ -187,6 +187,9 @@ when the sidebar gains focus. Clicking and scrolling still work, but keyboard
 navigation inside the sidebar is unavailable. Workmux leaves this option
 unchanged; tmux may require detaching and reattaching after you change it.
 
+When the active content pane closes, focus stays with the remaining content
+regardless of the `focus-events` setting.
+
 With tmux's `mouse` option enabled, the wheel over the sidebar scrolls three rows
 at a time without changing focus or activating a row. Click a visible row to
 select it; keyboard navigation resumes following the selection. Wheel support

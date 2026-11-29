@@ -407,9 +407,13 @@ IFS= read -r input
 
         self.tmux.run("send-keys", "-t", master.id, "done", "Enter")
         eventually(lambda: {pane.id for pane in self.tmux.panes(master.window)} == {sidebar, first, second})
+        eventually(lambda: self.tmux.pane(session + ":").id == first,
+                   "exiting the master should focus the first worker, not the sidebar")
         self.assertEqual(team_status(self.tmux, sidebar), status.replace(master.id, master.id + " (missing)", 1))
-        for pane in (first, second):
-            self.tmux.run("send-keys", "-t", pane, "done", "Enter")
+        self.tmux.run("send-keys", "-t", first, "done", "Enter")
+        eventually(lambda: self.tmux.pane(session + ":").id == second,
+                   "exiting the active worker should focus the remaining worker")
+        self.tmux.run("send-keys", "-t", second, "done", "Enter")
         eventually(lambda: master.window not in self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}"))
         self.assertEqual(self.tmux.run("list-windows", "-t", session, "-F", indices).splitlines(),
                          [f"0:{caller.window}", f"2:{next_window}"])
@@ -2115,6 +2119,22 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         # A stale queued event must not change an already-active content pane.
         self.tmux.run("set-hook", "-R", "-t", sidebar.id, "pane-focus-in")
         self.assertTrue(self.tmux.pane(other).active)
+
+    def test_sidebar_focus_recovery_preserves_intentional_sidebar_navigation(self):
+        session, content, sidebar = self.workspace()
+        active = self.tmux.split(content.id, "down")
+        previous = self.tmux.split(active, "right")
+        background = self.tmux.split(previous, "down")
+        self.tmux.run("select-pane", "-t", previous)
+        self.assertEqual(self.tmux.run("show-options", "-sv", "focus-events"), "off")
+        self.tmux.run("select-pane", "-t", sidebar.id)
+        self.tmux.run("kill-pane", "-t", background)
+        self.assertEqual(self.tmux.pane(session + ":").id, sidebar.id)
+        # The sidebar is now tmux's last pane. If the active pane is removed,
+        # keep focus on content rather than returning to the sidebar.
+        self.tmux.run("select-pane", "-t", active)
+        self.tmux.run("kill-pane", "-t", active)
+        eventually(lambda: self.tmux.pane(session + ":").id == previous)
 
     def test_sidebar_focus_returns_on_attach_without_an_active_pane_change(self):
         session, content, sidebar = self.workspace()

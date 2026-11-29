@@ -12,10 +12,19 @@ from .core import Tmux, WorkmuxError
 
 STATE_OPTION = "@workmux-binding-state"
 FOCUS_HOOK_OPTION = "@workmux-sidebar-focus-hook"
-FOCUS_HOOK = (
-    'if-shell -F "#{&&:#{==:#{@workmux},1},'
-    '#{&&:#{==:#{@workspace-sidebar},1},#{&&:#{pane_active},#{>:#{window_panes},1}}}}" '
-    '{ select-pane -l }'
+REMOVAL_FOCUS_HOOK_OPTION = "@workmux-sidebar-removal-focus-hook"
+_ACTIVE_SIDEBAR = (
+    '#{&&:#{==:#{@workmux},1},'
+    '#{&&:#{==:#{@workspace-sidebar},1},#{&&:#{pane_active},#{>:#{window_panes},1}}}}'
+)
+FOCUS_HOOK = 'if-shell -F "' + _ACTIVE_SIDEBAR + '" { select-pane -l }'
+# A deliberate switch to the sidebar leaves the old pane in the tab. When
+# tmux picks the sidebar after removing the active pane, that old ID is gone.
+_PREVIOUS_PANE_REMOVED = '#{&&:#{hook_old_pane},#{==:#{m:*|#{hook_old_pane}|*,#{P:|#{pane_id}|}},0}}'
+REMOVAL_FOCUS_HOOK = (
+    'if-shell -F "#{&&:' + _ACTIVE_SIDEBAR + ','
+    '#{&&:#{==:#{pane_id},#{hook_pane}},' + _PREVIOUS_PANE_REMOVED + '}}" '
+    '{ if-shell -F "#{P:#{?pane_last,1,}}" { select-pane -l } { select-pane -t "{next}" } }'
 )
 
 
@@ -26,39 +35,44 @@ def ensure_focus_hooks(tmux: Tmux, windows: list[str]) -> None:
     as well as the global default. Never create a local array merely to add ours.
     Native last-pane selection uses the hook's stable source context, avoiding
     a delayed helper stealing focus after a click has selected another tab.
-    Only one sidebar is allowed per tab, so its previous pane is content.
+    If tmux chose the sidebar after a pane was removed, there may be no last
+    pane; use the next pane in that case. Both are content (one sidebar per tab).
     """
     tmux.run("wait-for", "-L", "workmux-focus-hooks")
     added = []
     try:
-        # pane-focus-in is window/pane scoped. Unlike the hook itself, our user
-        # option marker needs explicit -w to avoid defaulting to session scope.
+        # These hooks are window/pane scoped. Unlike the hooks themselves, our
+        # user option markers need explicit -w to avoid defaulting to session scope.
         scopes = [("-gw",)]
         for window in windows:
             scopes.append(("-w", "-t", window))
             scopes.extend(("-p", "-t", pane.id) for pane in tmux.panes(window) if pane.sidebar)
         for scope in scopes:
-            # The marker also remembers intentional removal/replacement: enabling
-            # again must not resurrect a hook the user or a plugin has changed.
-            if tmux.run("show-options", "-qv", *scope, FOCUS_HOOK_OPTION):
-                continue
-            current = tmux.run("show-hooks", *scope, "pane-focus-in")
-            if not current and scope != ("-gw",):
-                continue
-            indexes = re.findall(r"^pane-focus-in\[(\d+)\] ", current, re.MULTILINE)
-            hook = f"pane-focus-in[{max(map(int, indexes), default=-1) + 1}]"
-            # -o refuses to replace an entry installed by a concurrent plugin.
-            # Capture canonical text in the same command queue for safe rollback.
-            applied = tmux.run("set-option", "-o", *scope, hook, FOCUS_HOOK,
-                               ";", "show-options", "-qv", *scope, hook)
-            added.append((scope, hook, applied))
-            tmux.run("set-option", *scope, FOCUS_HOOK_OPTION, hook)
+            for event, marker, command in (
+                ("pane-focus-in", FOCUS_HOOK_OPTION, FOCUS_HOOK),
+                ("window-pane-changed", REMOVAL_FOCUS_HOOK_OPTION, REMOVAL_FOCUS_HOOK),
+            ):
+                # The marker remembers intentional removal/replacement: enabling
+                # again must not resurrect a hook the user or a plugin has changed.
+                if tmux.run("show-options", "-qv", *scope, marker):
+                    continue
+                current = tmux.run("show-hooks", *scope, event)
+                if not current and scope != ("-gw",):
+                    continue
+                indexes = re.findall(rf"^{event}\[(\d+)\] ", current, re.MULTILINE)
+                hook = f"{event}[{max(map(int, indexes), default=-1) + 1}]"
+                # -o refuses to replace an entry installed by a concurrent plugin.
+                # Capture canonical text in the same command queue for safe rollback.
+                applied = tmux.run("set-option", "-o", *scope, hook, command,
+                                   ";", "show-options", "-qv", *scope, hook)
+                added.append((scope, hook, applied, marker))
+                tmux.run("set-option", *scope, marker, hook)
     except (WorkmuxError, KeyboardInterrupt):
-        for scope, hook, applied in reversed(added):
+        for scope, hook, applied, marker in reversed(added):
             if tmux.run("show-options", "-qv", *scope, hook) == applied:
                 tmux.run("set-hook", "-u", *scope, hook)
-            if tmux.run("show-options", "-qv", *scope, FOCUS_HOOK_OPTION) == hook:
-                tmux.run("set-option", "-u", *scope, FOCUS_HOOK_OPTION)
+            if tmux.run("show-options", "-qv", *scope, marker) == hook:
+                tmux.run("set-option", "-u", *scope, marker)
         raise
     finally:
         tmux.run("wait-for", "-U", "workmux-focus-hooks")
