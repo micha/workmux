@@ -216,10 +216,11 @@ class InputTests(unittest.TestCase):
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.reset_team", return_value=pair) as reset, \
                 patch("sys.stdout", new_callable=io.StringIO) as stdout:
             tmux.return_value.run.return_value = "1234"
-            self.assertEqual(main(["--socket", socket, "team", "reset", "--profile", "phase ; two"]), 0)
+            pi_args = ("--profile", "Pi value;", "", "--", "last")
+            self.assertEqual(main(["--socket", socket, "team", "reset", "--profile", "phase ; two", "--", *pi_args]), 0)
             tmux.assert_called_once_with(socket=socket, start_server=False)
             tmux.return_value.run.assert_called_once_with("display-message", "-p", "-t", "%3", "#{pid}")
-            reset.assert_called_once_with(tmux.return_value, "%3", "phase ; two")
+            reset.assert_called_once_with(tmux.return_value, "%3", "phase ; two", pi_args=pi_args)
             self.assertEqual(stdout.getvalue(), pair + "\n")
 
     def test_team_reset_rejects_other_servers_and_missing_pane_context(self):
@@ -256,18 +257,36 @@ class InputTests(unittest.TestCase):
             self.assertIn("server for a workmux pane has changed", stderr.getvalue())
             new.assert_not_called()
 
-    def test_team_new_rejects_a_team_name(self):
+    def test_team_new_and_reset_require_separator_before_positional_arguments(self):
+        for options in (["new"], ["reset", "--profile", "phase"]):
+            with self.subTest(options=options), patch("workmux.cli.Tmux") as tmux, \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    main(["team", *options, "review"])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("unrecognized arguments: review (put Pi arguments after --)", stderr.getvalue())
+                tmux.assert_not_called()
+
+    def test_team_new_rejects_the_removed_launcher_option(self):
         with patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
             with self.assertRaises(SystemExit) as error:
-                main(["team", "new", "review"])
+                main(["team", "new", "--profile", "lead", "--launcher", "value"])
             self.assertEqual(error.exception.code, 2)
-            self.assertIn("unrecognized arguments: review", stderr.getvalue())
+            self.assertIn("unrecognized arguments: --launcher", stderr.getvalue())
             tmux.assert_not_called()
 
-    def test_team_new_requires_both_managed_options(self):
-        for flag in ("--launcher", "--profile"):
-            with self.subTest(flag=flag), patch("workmux.teams.new_team") as new, \
-                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                self.assertEqual(main(["team", "new", flag, "value"]), 1)
-                self.assertIn("--launcher and --profile together", stderr.getvalue())
-                new.assert_not_called()
+    def test_team_new_passes_the_master_profile_and_pi_arguments(self):
+        with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
+                patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team", return_value=None) as new:
+            tmux.return_value.run.return_value = "1234"
+            pi_args = ("--name=initial design", "--help")
+            self.assertEqual(main(["team", "new", "--profile", "lead", "--wait-for-master", "--", *pi_args]), 0)
+            new.assert_called_once_with(tmux.return_value, "%3", profile="lead", wait_for_master=True,
+                                        pi_args=pi_args)
+
+    def test_team_launch_bwrap_passes_literal_pi_arguments_without_selecting_a_server(self):
+        with patch("workmux.cli.Tmux") as tmux, patch("workmux.team_launch.launch_bwrap") as launch:
+            self.assertEqual(main(["team", "launch", "bwrap", "--read-only=.", "--read-write", "notes path",
+                                   "--read-write=src", "--", "--append-system-prompt", "literal $;"]), 0)
+            launch.assert_called_once_with(["."], ["notes path", "src"], ["--append-system-prompt", "literal $;"])
+            tmux.assert_not_called()

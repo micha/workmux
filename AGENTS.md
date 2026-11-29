@@ -11,7 +11,8 @@
 - `AGENTS.md` owns agent development instructions, code organization, validation,
   and optional local tooling. Argparse help owns command syntax.
 - Runtime dependencies are tmux, Python's standard library, Tree-sitter, and its
-  tmux grammar. Avoid additional dependencies without a reason. Nix is optional
+  tmux grammar. Python 3.10 uses `tomli` for project profile TOML. Bubblewrap is
+  optional and required only for its built-in launcher. Nix is optional
   build/development tooling, never an application requirement.
 - `pyproject.toml` owns package metadata, Python dependencies, package data, and
   the console entrypoint.
@@ -49,12 +50,13 @@
   records, and never fetch or take optional index locks.
 - `workmux/plugins.py`: explicit, safe installation/removal and status reporting
   for bundled agent integrations, including checksum-verified JSON hook files.
-- `workmux/teams.py`: launch a three-pane Pi team in a new tab after the
-  calling tab and support opt-in managed worker replacement on Linux. Store
-  role assignments as window metadata keyed by stable pane IDs; clearing
-  assignments must not stop any process. `workmux/team_worker.py` is an internal
-  Linux pane entry point: record the leader's process incarnation and exec the
-  trusted launcher with literal arguments.
+- `workmux/teams.py`: launch a three-pane Pi team in a new tab after the caller,
+  resolve project launch profiles, and manage optional Linux worker replacement.
+  Store role assignments as window metadata keyed by stable pane IDs; clearing
+  assignments must not stop any process. `workmux/team_worker.py` records the
+  pane leader's process incarnation and execs its launch command.
+  `workmux/team_launch.py` implements the optional Bubblewrap filesystem
+  guardrail, not a security boundary; do not fall back to unguarded Pi.
 - `workmux/pi_reload.py`: one-shot requests to registered Pi runtimes using
   pane-scoped tmux options and a `wait-for` wakeup, never terminal input.
 - `workmux/agent_hooks.py`: best-effort Codex/Claude command-hook handling. Keep
@@ -125,10 +127,18 @@
   handle insertion and renumbering; select the team only after setup. On failure,
   roll back the new tab only if its remaining panes are still owned. Plain team
   panes close on exit; managed worker panes must remain available for reset.
-- Managed teams check pane and process ownership before replacing workers. Never
-  act on a missing or repurposed pane. Publish the PID pair only after verifying
-  both launches in the same committed generation. Pi registers a matching launch
-  only at interactive process startup, independently of activity and reload.
+- An explicit project profile runs trusted `.workmux/config.toml` shell code
+  in the saved project directory. Profile creation launches only the master;
+  the first reset starts the reserved workers. Do not read project profiles
+  for ordinary status or plain team creation. Resolve a new profile before
+  stopping any workers; launch errors must leave panes retryable.
+- Publish a worker PID pair only for two live registered workers in their
+  assigned panes. Plain teams do not wait unless asked for the master's PID;
+  never undo a created team because that optional wait failed. Managed teams
+  check pane and process ownership before replacing workers and publish only
+  pairs from the same committed generation. Never act on a missing or
+  repurposed pane. Pi registers a matching launch only at interactive process
+  startup, independently of activity and reload.
 
 ## Development and validation
 
@@ -189,7 +199,8 @@ python3 -m pip install -e .
   `nix develop --command scripts/check-install.sh`. Keep the lock file tracked;
   update it deliberately with `nix flake update nixpkgs` and rerun validation.
 - `shell.nix` shares the development shell with the flake: Python dependencies,
-  tmux, pipx, Git, and Node 24+ for notification tests. The legacy
+  tmux, pipx, Git, Node 24+ for notification tests, and Bubblewrap for launcher
+  tests (actual mounts also require Linux user namespaces). The legacy
   `nix-shell --run scripts/check.sh` and `nix-shell --run scripts/check-install.sh`
   remain available, but use the machine's `<nixpkgs>` rather than the lock file.
 - `nix/workmux.nix` defines the optional application build, includes bundled agent

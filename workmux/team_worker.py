@@ -1,7 +1,7 @@
 """Internal tmux pane entry point, executed by absolute path with Python -I.
 
 The one-use spawn environment is not retained in tmux's saved argv: a bare
-manual respawn must not start a managed launcher again.
+manual respawn must not rerun a managed profile command.
 """
 
 import base64
@@ -23,16 +23,45 @@ SPAWN = "WORKMUX_TEAM_SPAWN"
 REFUSED = 125
 
 
-def process_stat(pid: int) -> tuple[int, str] | None:
+def process_details(pid: int) -> tuple[int, str, int, int] | None:
+    """Return start time, state, parent PID and terminal session ID."""
     try:
         fields = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()
     except (ProcessLookupError, FileNotFoundError):
         return None
-    return int(fields[19]), fields[0].decode("ascii")
+    return int(fields[19]), fields[0].decode("ascii"), int(fields[1]), int(fields[3])
+
+
+def process_stat(pid: int) -> tuple[int, str] | None:
+    details = process_details(pid)
+    return details[:2] if details is not None else None
+
+
+def _launch(payload: str, *, plain: bool = False) -> int:
+    data = json.loads(base64.urlsafe_b64decode(payload))
+    try:
+        if plain:
+            argv = data
+        else:
+            shell, profile, directory, path, command, pi_args = data
+            os.chdir(directory)
+            os.environ["PATH"] = path
+            os.environ["WORKMUX_TEAM_PROFILE"] = profile
+            argv = [shell, "-c", command]
+            if pi_args:
+                # Preserve sh -c's default $0, so Pi arguments start at $1.
+                argv.extend((shell, *pi_args))
+        os.execv(argv[0], argv)
+    except OSError as error:
+        print(f"workmux: {error}", file=sys.stderr)
+        return 126
 
 
 def main() -> int:
     token, executable, window, operation, *args = sys.argv[1:]
+    if operation == "pi":
+        # Plain panes aren't managed by the Linux process-ownership protocol.
+        return _launch(args[0], plain=True)
     if os.environ.pop(SPAWN, None) != token:
         return REFUSED
     pane = os.environ.get("TMUX_PANE", "")
@@ -63,14 +92,7 @@ def main() -> int:
             signal.pause()
     if operation == "park":
         return 0
-    launcher, profile, directory, path = json.loads(base64.urlsafe_b64decode(args[0]))
-    try:
-        os.chdir(directory)
-        os.environ["PATH"] = path
-        os.execv(launcher, [launcher, profile])
-    except OSError as error:
-        print(f"workmux: {error}", file=sys.stderr)
-        return 126
+    return _launch(args[0])
 
 
 if __name__ == "__main__":

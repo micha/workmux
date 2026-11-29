@@ -16,3 +16,4 @@ let
   };
 in
 [ pythonPackages.tree-sitter tmuxGrammar ]
+++ pkgs.lib.optional (pkgs.lib.versionOlder pkgs.python3.version "3.11") pythonPackages.tomli

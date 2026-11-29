@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import select
-import shlex
 import shutil
 import stat
 import sys
@@ -18,7 +17,7 @@ from uuid import uuid4
 
 from .core import TMUX_EXECUTABLE, Tmux, WorkmuxError, quote_tmux, tmux_argument
 from .layouts import split_sizes
-from .team_worker import EXPECTED, LEADER, OWNER, REFUSED, REGISTRATION, SPAWN, START, process_stat
+from .team_worker import EXPECTED, LEADER, OWNER, REFUSED, REGISTRATION, SPAWN, START, process_details, process_stat
 
 
 _OPTION = "@workmux-team"
@@ -29,6 +28,9 @@ _MANAGED = "@workmux_team_id"
 _STATE = "@workmux_team_generation"
 _LAUNCH_ID = "WORKMUX_TEAM_LAUNCH_ID"
 _ROLE = "WORKMUX_TEAM_ROLE"
+_PROFILE = "@workmux_team_profile"
+_WRITABLE = "@workmux_team_writable"
+_CONFIG = ".workmux/config.toml"
 _ID = r"[0-9a-f]{32}"
 _NUMBER = r"[0-9]+"
 _PROCESS = rf"{_NUMBER}\.{_NUMBER}"
@@ -50,8 +52,25 @@ def _metadata(tmux: Tmux, window: str) -> str:
 @dataclass(frozen=True)
 class _Managed:
     id: str
-    launcher: str
     directory: str
+
+
+@dataclass(frozen=True)
+class _Launch:
+    shell: str
+    profile: str
+    command: str
+    pi_args: tuple[str, ...] = ()
+
+    def payload(self, directory: str) -> str:
+        return _payload([self.shell, self.profile, directory,
+                         os.environ.get("PATH", os.defpath), self.command, self.pi_args])
+
+
+def _payload(data: object) -> str:
+    # Keep arbitrary shell source and literal arguments out of tmux's two
+    # rounds of command parsing. Only the pane entry point decodes these.
+    return base64.urlsafe_b64encode(json.dumps(data).encode("ascii")).decode("ascii")
 
 
 def _team(tmux: Tmux, window: str) -> tuple[list[str], _Managed | None, str | None]:
@@ -71,8 +90,7 @@ def _decode_team(raw: str) -> tuple[list[str], _Managed | None, str | None]:
         managed = None
         if "managed" in data:
             managed = _Managed(**data["managed"])
-            if (not re.fullmatch(_ID, managed.id) or not os.path.isabs(managed.launcher)
-                    or not os.path.isabs(managed.directory)):
+            if not re.fullmatch(_ID, managed.id) or not os.path.isabs(managed.directory):
                 raise ValueError("invalid managed team configuration")
     except (KeyError, TypeError, ValueError, WorkmuxError) as error:
         raise WorkmuxError("Invalid team metadata. Use workmux team clear to remove it.") from error
@@ -104,27 +122,24 @@ def _clear(tmux: Tmux, window: str, role_format: str | None = None, legacy_name:
              *_unset_owned(tmux, window, _LEGACY_NAME_OPTION, legacy_name))
 
 
-def new_team(tmux: Tmux, source: str | None, *, launcher: str | None = None,
-             profile: str | None = None) -> None:
+def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
+             wait_for_master: bool = False, pi_args: tuple[str, ...] = ()) -> int | None:
     if not source:
         raise WorkmuxError("Run team new from inside a workmux pane.")
-    if (launcher is None) != (profile is None):
-        raise WorkmuxError("Use --launcher and --profile together.")
     caller = tmux.pane(source)
     tmux.require_workspace(caller.session)
-    executable = shutil.which("pi")
-    if executable is None:
-        raise WorkmuxError("pi was not found on your PATH.")
     directory = os.getcwd()
-    token = uuid4().hex
-    managed = None
-    if launcher is not None:
+    master_token = uuid4().hex
+    master_launch = None
+    executable = ""
+    if profile is not None:
         _require_linux()
-        resolved = shutil.which(launcher)
-        if not resolved:
-            raise WorkmuxError(f"Launcher is not executable: {launcher!r}")
-        managed = _Managed(token, str(Path(resolved).resolve()), directory)
-        _preflight_paths(managed, profile)
+        master_launch = _resolve_launch(directory, profile, pi_args=pi_args)
+    else:
+        pi = shutil.which("pi")
+        if pi is None:
+            raise WorkmuxError("pi was not found on your PATH.")
+        executable = os.path.abspath(pi)
 
     start_directory = tmux_argument(directory.replace("#", "##"))  # -c expands tmux formats.
     window, master = tmux.run("new-window", "-ad", "-t", caller.session + ":" + caller.window,
@@ -134,16 +149,19 @@ def new_team(tmux: Tmux, source: str | None, *, launcher: str | None = None,
     empty = _eq("pane_pid", "")
     owned = {master: empty}
     path = "PATH=" + os.environ.get("PATH", os.defpath)
-    command = "exec " + shlex.quote(os.path.abspath(executable)) + " # " + token
 
-    def start_pi(pane: str) -> None:
+    def start_pi(pane: str, role: str, launch: str, args: tuple[str, ...] = ()) -> None:
         pane_target = target + "." + pane
         # Plain Pi panes disappear on exit even if the user retains exited panes
         # elsewhere. Do not use -k: a manually started job is not ours to replace.
-        owned[pane] = "#{||:" + empty + "," + _marker(token) + "}"
+        # Open the registration slot before spawning; waiting is opt-in.
+        owned[pane] = "#{||:" + empty + "," + _marker(launch) + "}"
         _checked(tmux, pane_target, empty,
                  _command(*_set(pane_target, "remain-on-exit", "off"), ";",
-                          "respawn-pane", "-t", pane_target, "-e", path, command))
+                          *_set(pane_target, REGISTRATION, ""), ";", *_set(pane_target, EXPECTED, launch), ";",
+                          "respawn-pane", "-t", pane_target, "-e", path,
+                          "-e", f"{_LAUNCH_ID}={launch}", "-e", f"{_ROLE}={role}",
+                          *_worker_args(window, launch, "pi", _payload([executable, *args]))))
 
     try:
         sidebar = tmux.add_sidebar(master)
@@ -155,10 +173,17 @@ def new_team(tmux: Tmux, source: str | None, *, launcher: str | None = None,
         except ValueError as error:
             raise WorkmuxError(str(error)) from error
         widths = (left + right + 1, right)
-        if managed:
+        if master_launch is not None:
+            managed = _Managed(uuid4().hex, directory)
             with _lock(tmux, window):
-                _new_managed(tmux, window, master, managed, profile, widths, owned)
-                start_pi(master)
+                _new_managed(tmux, window, master, managed, widths, owned)
+                owner = f"{managed.id}.{master_token}"
+                owned[master] = "#{||:" + empty + "," + _marker(owner) + "}"
+                _checked(tmux, target + "." + master, empty,
+                         _command("respawn-pane", "-t", master, "-e", f"{SPAWN}={owner}",
+                                  "-e", f"{_ROLE}=master", "-e", f"{_LAUNCH_ID}={master_token}",
+                                  *_worker_args(window, owner, "master", master_launch.payload(directory)),
+                                  ";", *_stamp(master, owner, master_token, master_launch.profile)))
         else:
             ids = [master]
             for width in widths:
@@ -168,13 +193,24 @@ def new_team(tmux: Tmux, source: str | None, *, launcher: str | None = None,
                 owned[pane] = empty
             tmux.run(*_set(window, _OPTION, json.dumps({"panes": ids}), window=True), ";",
                      *_set(window, _ROLE_OPTION, _role_format(ids), window=True))
-            for pane in ids:
-                start_pi(pane)
-        tmux.run("select-pane", "-t", target + "." + master, ";", "select-window", "-t", target)
+            for role, pane in zip(_ROLES, ids):
+                if pane == master:
+                    start_pi(pane, role, master_token, pi_args)
+                else:
+                    start_pi(pane, role, uuid4().hex)
+        if not wait_for_master:
+            tmux.run("select-pane", "-t", target + "." + master, ";", "select-window", "-t", target)
     except (WorkmuxError, OSError, KeyboardInterrupt):
         with suppress(WorkmuxError, OSError):
             _discard_new_tab(tmux, target, owned)
         raise
+    if wait_for_master:
+        # Creation succeeded. Don't roll back a running team on an optional wait
+        # failure, even if a short-lived master has already lost its pane.
+        with suppress(WorkmuxError):
+            tmux.run("select-window", "-t", target, ";", "select-pane", "-t", target + "." + master)
+        return _wait_for_master(tmux, window, master, master_token)
+    return None
 
 
 def _discard_new_tab(tmux: Tmux, target: str, owned: dict[str, str]) -> None:
@@ -206,21 +242,23 @@ class _Generation:
     ready: bool
     launches: tuple[str, str]
     processes: tuple[_Process, ...] = ()  # Pi pair if ready; teardown obligations if pending.
+    reserved: bool = False
 
     def __str__(self) -> str:
-        return ":".join(("ready" if self.ready else "pending", *self.launches, *map(str, self.processes)))
+        kind = "reserved" if self.reserved else "ready" if self.ready else "pending"
+        return ":".join((kind, *self.launches, *map(str, self.processes)))
 
     @classmethod
     def parse(cls, raw: str) -> "_Generation | None":
         if not raw:
             return None
-        if not re.fullmatch(rf"(?:ready|pending):{_ID}:{_ID}(?::{_PROCESS})*", raw):
+        if not re.fullmatch(rf"(?:ready|pending|reserved):{_ID}:{_ID}(?::{_PROCESS})*", raw):
             raise WorkmuxError("Invalid managed team generation. Use workmux team clear.")
         kind, first, second, *processes = raw.split(":")
-        if kind == "ready" and len(processes) != 2:
-            raise WorkmuxError("Incomplete committed worker pair. Use workmux team clear.")
+        if (kind == "ready" and len(processes) != 2) or (kind == "reserved" and processes):
+            raise WorkmuxError("Invalid committed worker generation. Use workmux team clear.")
         return cls(kind == "ready", (first, second),
-                   tuple(_Process(*map(int, value.split("."))) for value in processes))
+                   tuple(_Process(*map(int, value.split("."))) for value in processes), kind == "reserved")
 
 
 @dataclass(frozen=True)
@@ -239,6 +277,8 @@ class _Pane:
     registration: str
     remain: str
     command: str
+    profile: str
+    writable: str
 
     @property
     def launch(self) -> str:
@@ -251,7 +291,7 @@ class _Pane:
 
 _FIELDS = ("pane_id", "@workspace-sidebar", "pane_dead", "pane_pid", "pane_dead_time", "pane_dead_status",
            "pane_dead_signal", OWNER, LEADER, START, EXPECTED, REGISTRATION, "remain-on-exit",
-           "s/[\t\r\n]/ /:pane_start_command")
+           "s/[\t\r\n]/ /:pane_start_command", f"s/[\t\r\n]/ /:{_PROFILE}", f"s/[\t\r\n]/ /:{_WRITABLE}")
 
 
 def _var(key: str) -> str:
@@ -317,13 +357,35 @@ def _require_linux() -> None:
         raise WorkmuxError(message) from error
 
 
-def _preflight_paths(team: _Managed, profile: str | None) -> None:
+def _resolve_launch(directory: str, profile: str, *, pi_args: tuple[str, ...] = ()) -> _Launch:
     if not profile or "\x00" in profile:
-        raise WorkmuxError("A nonempty launcher profile is required.")
-    if not os.path.isfile(team.launcher) or not os.access(team.launcher, os.X_OK):
-        raise WorkmuxError(f"Saved launcher is not executable: {team.launcher!r}")
-    if not os.path.isdir(team.directory) or not os.access(team.directory, os.X_OK):
-        raise WorkmuxError(f"Saved team directory is not accessible: {team.directory!r}")
+        raise WorkmuxError("A nonempty team profile is required.")
+    if not os.path.isdir(directory) or not os.access(directory, os.X_OK):
+        raise WorkmuxError(f"Saved team directory is not accessible: {directory!r}")
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib
+    config = Path(directory) / _CONFIG
+    try:
+        with config.open("rb") as source:
+            document = tomllib.load(source)
+    except (OSError, ValueError) as error:
+        raise WorkmuxError(f"Cannot load team profiles from {config}: {error}") from error
+    try:
+        definition = document["team"]["profiles"][profile]
+    except (KeyError, TypeError) as error:
+        raise WorkmuxError(f"No team profile {profile!r} in {config}.") from error
+    if not isinstance(definition, dict) or set(definition) != {"command"}:
+        raise WorkmuxError(f"Team profile {profile!r} in {config} must define only 'command'.")
+    command = definition["command"]
+    if not isinstance(command, str) or not command.strip() or "\x00" in command:
+        raise WorkmuxError(f"Team profile {profile!r} in {config} needs a nonempty shell command.")
+    shell = shutil.which("sh")
+    if shell is None:
+        raise WorkmuxError("sh was not found on your PATH; cannot run a team profile command.")
+    return _Launch(os.path.abspath(shell), profile, command, pi_args)
 
 
 @contextmanager
@@ -369,7 +431,7 @@ def _owner_error(pane: _Pane | None, team: _Managed, *, require_remain: bool = T
                 or not re.fullmatch(r"[A-Z0-9]*", pane.exit_signal)):
             return "pane exit cannot be verified"
         if pane.exit_status == str(REFUSED):
-            return "pane was respawned without Workmux ownership or launcher exited 125"
+            return "pane was respawned without Workmux ownership or profile command exited 125"
     elif pane.dead != "0" or pane.pid != pane.leader or not pane.process.alive():
         return "pane leader was replaced or is exiting"
     return None
@@ -392,6 +454,27 @@ def _guard(window: str, team: _Managed, pane: _Pane) -> str:
                 *(_eq(key, value) for key, value in fields))
 
 
+def _in_pane_session(process: _Process, leader: _Process) -> bool:
+    # A bwrap master can share host PIDs but lack ptrace access to other panes'
+    # environments. In that case require the guarded registration to name a
+    # live descendant in the owned pane's original terminal session.
+    pid = process.pid
+    newest = process.start
+    for _ in range(64):
+        details = process_details(pid)
+        if details is None:
+            return False
+        start, state, parent, session = details
+        if state in ("Z", "X") or session != leader.pid or not leader.start <= start <= newest:
+            return False
+        if pid == leader.pid:
+            return start == leader.start and process.alive()
+        if parent <= 1 or parent == pid:
+            return False
+        pid, newest = parent, start
+    return False
+
+
 def _registered(pane: _Pane) -> _Process | None:
     launch, _, pid = pane.registration.partition(":")
     if launch != pane.launch:
@@ -405,6 +488,10 @@ def _registered(pane: _Pane) -> _Process | None:
         env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     except (FileNotFoundError, ProcessLookupError):
         return None
+    except PermissionError:
+        if _in_pane_session(process, pane.process):
+            return process
+        raise
     # Include the launch ID and pane when adopting initial registration. This
     # also distinguishes an unrelated process that reused a stale registered PID.
     if (os.fsencode(f"{_LAUNCH_ID}={launch}") in env and os.fsencode(f"TMUX_PANE={pane.id}") in env
@@ -421,7 +508,7 @@ def _registrations(ids: list[str], team: _Managed, state: _Generation, panes: di
         pane = panes.get(pane_id)
         error = _owner_error(pane, team)
         if pane and pane.dead == "1" and error is None:
-            error = f"launcher exited{f' with status {pane.exit_status}' if pane.exit_status else ''}"
+            error = "profile command exited" + (f" with status {pane.exit_status}" if pane.exit_status else "")
         if error is None and (pane.launch != launch or pane.expected != launch):
             error = "launch ID changed"
         process = None
@@ -455,14 +542,16 @@ def _worker_args(window: str, owner: str, operation: str, *args: str) -> tuple[s
             TMUX_EXECUTABLE, window, operation, *args)
 
 
-def _stamp(pane: str, owner: str, expected: str) -> tuple[str, ...]:
+def _stamp(pane: str, owner: str, expected: str, profile: str | None = None) -> tuple[str, ...]:
     return (*_set(pane, "remain-on-exit", "on"), ";", *_set(pane, OWNER, owner), ";",
             "set-option", "-pF", "-t", pane, LEADER, "#{pane_pid}", ";", *_set(pane, START, ""), ";",
-            *_set(pane, EXPECTED, expected), ";", *_set(pane, REGISTRATION, ""))
+            *_set(pane, EXPECTED, expected), ";", *_set(pane, REGISTRATION, ""), ";",
+            *_set(pane, _PROFILE, json.dumps(profile) if profile is not None else ""), ";",
+            "set-option", "-pqu", "-t", pane, _WRITABLE)
 
 
 def _respawn(tmux: Tmux, window: str, team: _Managed, pane: _Pane, operation: str,
-             token: str, role: str = "", profile: str = "") -> None:
+             token: str, role: str = "", launch: _Launch | None = None) -> None:
     error = _owner_error(pane, team)
     if error:
         raise WorkmuxError(f"Worker {pane.id}: {error}")
@@ -472,14 +561,12 @@ def _respawn(tmux: Tmux, window: str, team: _Managed, pane: _Pane, operation: st
         args.append("-k")
     expected = ""
     worker = ()
-    if operation == "launch":
+    if launch is not None:
         expected = token
         args.extend(("-e", f"{_LAUNCH_ID}={token}", "-e", f"{_ROLE}={role}"))
-        # The guarded tmux command list parses argv a second time. Keep paths,
-        # profiles, and PATH out of that syntax altogether (even a literal ';').
-        payload = json.dumps([team.launcher, profile, team.directory, os.environ.get("PATH", os.defpath)])
-        worker = (base64.urlsafe_b64encode(payload.encode("ascii")).decode("ascii"),)
-    args.extend((*_worker_args(window, owner, operation, *worker), ";", *_stamp(pane.id, owner, expected)))
+        worker = (launch.payload(team.directory),)
+    args.extend((*_worker_args(window, owner, operation, *worker), ";",
+                 *_stamp(pane.id, owner, expected, launch.profile if launch else None)))
     _checked(tmux, pane.id, _guard(window, team, pane), _command(*args))
 
 
@@ -515,10 +602,10 @@ def _close_registration(tmux: Tmux, window: str, team: _Managed, pane: _Pane) ->
         _checked(tmux, pane.id, _guard(window, team, pane), _command(*_set(pane.id, EXPECTED, "")))
 
 
-def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, previous: _Generation | None,
-                    panes: dict[str, _Pane], profile: str) -> str:
+def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, previous: _Generation,
+                    panes: dict[str, _Pane], launch: _Launch) -> str:
     workers = []
-    old = set(previous.processes if previous else ())
+    old = set(previous.processes)
     for role, pane_id in zip(_ROLES[1:], ids[1:]):
         pane = panes.get(pane_id)
         error = _owner_error(pane, team)
@@ -560,7 +647,7 @@ def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, pre
         _write_state(tmux, window, team, state, stopped, workers)
         state = stopped
         for role, pane, token in zip(_ROLES[1:], workers, state.launches):
-            _respawn(tmux, window, team, pane, "launch", token, role, profile)
+            _respawn(tmux, window, team, pane, "launch", token, role, launch)
         deadline = time.monotonic() + _START_TIMEOUT
         while True:
             current, panes = _snapshot(tmux, window, team, ids=ids)
@@ -589,21 +676,23 @@ def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, pre
             os.close(fd)
 
 
-def reset_team(tmux: Tmux, source: str, profile: str) -> str:
+def reset_team(tmux: Tmux, source: str, profile: str, *, pi_args: tuple[str, ...] = ()) -> str:
     _require_linux()
     window = _window(tmux, source)
     with _lock(tmux, window):
         ids, team, _ = _team(tmux, window)
         if not team or source != ids[0]:
             raise WorkmuxError("Run team reset from the managed team's original master pane.")
-        _preflight_paths(team, profile)
+        launch = _resolve_launch(team.directory, profile, pi_args=pi_args)
         state, panes = _snapshot(tmux, window, team, ids=ids)
         if state is None or source not in panes or panes[source].dead != "0":
             raise WorkmuxError("Managed team state or original master pane is missing.")
-        return _run_generation(tmux, window, ids, team, state, panes, profile)
+        if error := _owner_error(panes[source], team, require_remain=False):
+            raise WorkmuxError(f"Original master pane: {error}")
+        return _run_generation(tmux, window, ids, team, state, panes, launch)
 
 
-def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed, profile: str,
+def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed,
                  widths: tuple[int, int], owned: dict[str, str]) -> None:
     ids = [master]
     for width in widths:
@@ -612,9 +701,7 @@ def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed, profile: 
                         tmux_argument(team.directory.replace("#", "##")), "-t", window + "." + ids[-1],
                         "-F", "#{pane_id}", "-e", f"{SPAWN}={owner}", *_worker_args(window, owner, "reserve"))
         ids.append(pane)
-        # This marker survives legitimate park/launch transitions, not a manual
-        # respawn with a different command.
-        owned[pane] = _marker(team.id + ".")
+        owned[pane] = _marker(owner)
         _checked(tmux, pane, _all(_eq("window_id", window), _marker(owner), _eq("pane_dead", "0")),
                  _command(*_stamp(pane, owner, "")))
     data = json.dumps({"panes": ids, "managed": vars(team)})
@@ -628,7 +715,9 @@ def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed, profile: 
         if time.monotonic() >= deadline:
             raise WorkmuxError("Could not establish ownership of both reserved worker panes.")
         time.sleep(_POLL)
-    _run_generation(tmux, window, ids, team, None, panes, profile)
+    first, second = (panes[pane] for pane in ids[1:])
+    _write_state(tmux, window, team, None, _Generation(False, (first.launch, second.launch), reserved=True),
+                 [first, second])
 
 
 def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
@@ -636,11 +725,11 @@ def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
     panes = {}
     with suppress(WorkmuxError):
         _, panes = _snapshot(tmux, window, team, read_generation=False)
-    for pane_id in ids[1:]:
+    for pane_id in ids:
         pane = panes.get(pane_id)
         if pane and not _owner_error(pane, team, require_remain=False):
             commands = []
-            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START]
+            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START, _PROFILE, _WRITABLE]
             if pane.remain == "on":
                 options.append("remain-on-exit")
             for option in options:
@@ -652,27 +741,127 @@ def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
              _command("set-option", "-wqu", "-t", window, _STATE, ";", "set-option", "-wqu", "-t", window, _MANAGED))
 
 
+# Pane options can survive a manual respawn. Also require the launch token in
+# the pane's start command and a registered process in that job's session.
+_SLOT = _all(_var(EXPECTED), _marker(_var(EXPECTED)))
+
+
+@dataclass(frozen=True)
+class _Slot:
+    leader: str
+    expected: str
+    registration: str
+
+    def pid(self) -> int | None:
+        launch, _, reported = self.registration.partition(":")
+        if launch != self.expected or not re.fullmatch(r"[1-9][0-9]*", reported):
+            return None
+        try:
+            pid, leader = int(reported), int(self.leader)
+            # Use procfs where available to exclude zombies; getsid keeps plain
+            # team discovery portable and permits Pi to be a launcher child.
+            if sys.platform == "linux":
+                identity = process_details(pid)
+                if identity is not None and identity[1] not in ("Z", "X") and identity[3] == leader:
+                    return pid
+            elif os.getsid(pid) == leader:
+                return pid
+        except (OSError, OverflowError, ValueError):
+            pass
+        return None
+
+
+def _live_slots(tmux: Tmux, window: str) -> dict[str, _Slot]:
+    guard = _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"), "#{!:#{@workspace-sidebar}}")
+    fmt = "\t".join((*map(_var, ("pane_id", "pane_pid", EXPECTED, REGISTRATION)), guard))
+    slots = {}
+    for line in tmux.run("list-panes", "-t", window, "-F", fmt).splitlines():
+        fields = line.split("\t")
+        if len(fields) == 5:
+            pane, leader, expected, registration, valid = fields
+            if valid == "1" and re.fullmatch(_ID, expected):
+                slots[pane] = _Slot(leader, expected, registration)
+    return slots
+
+
+def _wait_for_master(tmux: Tmux, window: str, master: str, launch: str) -> int:
+    deadline = time.monotonic() + _START_TIMEOUT
+    context = f"Team tab {window} was created, but master Pi registration failed"
+    while True:
+        try:
+            slot = _live_slots(tmux, window).get(master)
+        except WorkmuxError as error:
+            raise WorkmuxError(f"{context}: {error}") from error
+        if slot is None or slot.expected != launch:
+            raise WorkmuxError(f"{context}: master pane {master} exited, moved, or changed.")
+        if (pid := slot.pid()) is not None:
+            return pid
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WorkmuxError(f"{context} within {_START_TIMEOUT:g}s. Check pane {master} and install or update "
+                               "the Workmux Pi extension (`workmux install pi`).")
+        time.sleep(min(_POLL, remaining))
+
+
+def _plain_pair(slots: dict[str, _Slot], ids: list[str]) -> dict[str, int] | None:
+    pair = {}
+    for role, pane in zip(_ROLES[1:], ids[1:]):
+        if pane not in slots or (pid := slots[pane].pid()) is None:
+            return None
+        pair[role] = pid
+    return pair
+
+
 def team_status(tmux: Tmux, source: str, *, as_json: bool = False) -> str:
     window = _window(tmux, source)
     ids, managed, _ = _team(tmux, window)
-    pair = None
+    pair = state = None
+    panes = {}
+    slots = _live_slots(tmux, window) if not managed or not as_json else {}
     if managed:
         state, panes = _snapshot(tmux, window, managed, ids=ids)
         if state and state.ready:
             registrations, _ = _registrations(ids, managed, state, panes)
             if registrations == state.processes:
                 pair = dict(zip(_ROLES[1:], (process.pid for process in registrations)))
+    else:
+        pair = _plain_pair(slots, ids)
     if as_json:
         return json.dumps(pair)
+    master_slot = slots.get(ids[0])
+    master_pid = master_slot.pid() if master_slot else None
     present = {pane.id for pane in tmux.panes(window) if not pane.sidebar}
     rows = []
-    for role, pane in zip(_ROLES, ids):
-        status = "" if pane in present else " (missing)"
-        if pair and role in pair:
-            status = f" (PID {pair[role]})"
-        rows.append(f"{role}\t{pane}" + status)
-    if managed and not pair:
+    for index, (role, pane_id) in enumerate(zip(_ROLES, ids)):
+        pane = panes.get(pane_id)
+        details = []
+        if pane_id not in present:
+            details.append("missing")
+        elif pane and pane.dead == "1":
+            details.append("exited")
+        if pane_id in present:
+            pid = (pair or {}).get(role) if index else master_pid
+            if pid is not None:
+                details.append(f"PID {pid}")
+        if managed and not _owner_error(pane, managed, require_remain=False):
+            if state and state.reserved and index and pane.launch == state.launches[index - 1] and pane.dead == "0":
+                details.append("reserved; not started")
+            if pane.profile:
+                with suppress(ValueError):
+                    selected = json.loads(pane.profile)
+                    if isinstance(selected, str):
+                        details.append("profile " + json.dumps(selected))
+                if pane.dead == "0" and pane.writable:
+                    with suppress(ValueError):
+                        paths = json.loads(pane.writable)
+                        if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+                            details.append("writable: " + (", ".join(map(json.dumps, paths)) or "none"))
+        status = " (" + "; ".join(details) + ")" if details else ""
+        rows.append(f"{role}\t{pane_id}" + status)
+    if managed and not pair and not (state and state.reserved):
         rows.append("Managed workers: no current pair")
+    if managed:
+        rows.append("Profile config: " + json.dumps(str(Path(managed.directory) / _CONFIG)))
     return "\n".join(rows)
 
 
@@ -703,5 +892,12 @@ def _clear_current(tmux: Tmux, window: str) -> None:
     role_format = _role_format(ids)
     if managed:
         _clear_managed(tmux, window, ids, managed, role_format, legacy_name)
-    else:
-        _clear(tmux, window, role_format, legacy_name)
+        return
+    _clear(tmux, window, role_format, legacy_name)
+    for pane in ids:
+        # Moved, missing, or repurposed panes are not ours to edit.
+        guard = _all(_eq("window_id", window), _SLOT)
+        with suppress(WorkmuxError):
+            tmux.run("if-shell", "-F", "-t", pane, guard,
+                     _command("set-option", "-pqu", "-t", pane, EXPECTED, ";",
+                              "set-option", "-pqu", "-t", pane, REGISTRATION))

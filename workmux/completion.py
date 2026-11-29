@@ -100,7 +100,3 @@ def directories(*, prefix, **_):
 
 def sockets(*, prefix, **_):
     return _paths(prefix, files=Path.is_socket)
-
-
-def executables(*, prefix, **_):
-    return _paths(prefix, files=lambda entry: entry.is_file() and os.access(entry, os.X_OK))

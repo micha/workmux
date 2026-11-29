@@ -447,62 +447,111 @@ use the tmux session environment with the caller's `PATH` and working directory.
 They share files, not chat history. There is no automatic delegation or edit
 isolation.
 
+Put per-run Pi arguments after `--`, for example
+`workmux team new -- --name 'initial design'`. `new` passes them only to the
+master, even when it starts workers. Workmux does not carry the arguments over
+to future team commands. Keep Workmux options such as `--wait-for-master`
+before `--`.
+
 Run `workmux team status` from the team tab to see the role assignments. They
 follow pane IDs, not pane positions or running processes. Closing a role's pane
 or moving it to another tab marks it missing. Within the same workspace, tmux's
 `move-window` and `swap-window` can reorder whole tabs without changing teams.
+
+For worker discovery, install the Workmux Pi extension (`workmux install pi`)
+before creating the team. From the master pane (including Pi's `bash` tool),
+run `workmux team status --json`. For either a plain or managed team it returns
+a pair such as `{"slave 1": 172, "slave 2": 173}`, or `null` if either worker
+has no current registration. Plain teams start without waiting for registration.
+These are Pi process IDs, not tmux pane IDs. They describe a snapshot of the
+running workers, not whether a separate messaging extension is ready.
+
+To create a team and contact its master programmatically, run
+`workmux team new --wait-for-master` (also works with `--profile`). It requires
+the Workmux Pi extension and prints just the registered master's Pi PID. If
+registration fails or times out, the command exits nonzero without a PID and
+does not roll back the new team. Plain panes still close normally on exit.
+Without the flag, `new` does not wait for the master. Text `team status` shows
+its PID once registered; `status --json` still reports only the worker pair.
+Registration does not guarantee a separate messaging extension is ready.
 
 Close the team tab to end the team and remove its metadata. A plain team tab
 also closes automatically after the last Pi pane exits; exiting the master
 alone doesn't stop the others. tmux handles tab renumbering according to the
 session's `renumber-windows` setting. No `workmux team clear` is needed.
 
-#### Replace managed workers between phases (Linux)
+#### Launch workers by project phase (Linux)
 
-Managed workers require Linux with `/proc` and pidfd support. With a trusted
-worker launcher and the workmux Pi extension installed or updated
-(`workmux install pi`), opt in when creating a team:
+Manage worker profiles on Linux with `/proc` and pidfd support. Install or
+update the Workmux Pi extension (`workmux install pi`) so the workers can
+register. In a project, put the launch commands in `.workmux/config.toml`:
 
-```sh
-workmux team new --launcher /path/to/launch-worker --profile design
+```toml
+[team.profiles.lead]
+command = 'exec pi "$@"'
+
+[team.profiles.design]
+command = 'exec workmux team launch bwrap --read-only=. --read-write=notes/ -- "$@"'
+
+[team.profiles.build]
+command = 'exec workmux team launch bwrap --read-only=. --read-write=src/ --read-write=tests/'
 ```
 
-Workmux saves the launcher and the shell's current directory and waits for both
-workers to register before starting the master. The launcher receives the
-profile as one literal argument, plus `WORKMUX_TEAM_ROLE` (`slave 1` or
-`slave 2`) and a unique `WORKMUX_TEAM_LAUNCH_ID` in its environment. Have it
-start a fresh interactive Pi in the foreground, preserving `TMUX`, `TMUX_PANE`,
-and `WORKMUX_TEAM_LAUNCH_ID`. Workers need `tmux` on their `PATH` and access to
-the socket and the installed extension. Their processes must be visible from
-the host. Use the profile to define any per-phase directory restrictions;
-workmux does not sandbox the launcher or the workers.
+From the project root, run `workmux team new --profile lead`. This starts the
+master and reserves two empty worker panes. From the master, run
+`workmux team reset --profile design` to start both workers. After design,
+`workmux team reset --profile build` replaces them in place without restarting
+the master. `workmux team status` shows the reserved panes or their profiles and
+any writable paths reported by the launcher. `status --json` returns `null`
+until both workers register, then returns their Pi PID pair. Successful reset
+prints the new pair in the same format.
 
-From the master pane (including Pi's `bash` tool):
+`workmux team reset --profile design -- --name 'design review'` supplies the
+same Pi arguments to both replacement workers. Profiles receive arguments
+from either team command as shell positional parameters. Use `"$@"` as in
+`lead` and `design` to forward them without splitting; a profile that does not
+use them, such as `build` above, ignores them. In `design`, the inner `--`
+separates Bubblewrap options from Pi arguments.
 
-```sh
-workmux team status --json
-workmux team reset --profile implementation
-```
+Selecting a profile runs project-controlled shell code, just like running a
+project script. Workmux reads `.workmux/config.toml` from the directory saved
+at creation and runs each chosen `command` there with non-login `sh -c`.
+Environment expansion and quoting follow normal shell rules. There is no
+user-wide config or fallback; bare `team new` and `team status` do not load
+profile files. A custom command should start a fresh foreground interactive Pi
+and preserve the tmux and Workmux environment. Workers need `tmux` on their
+`PATH`, access to the tmux socket and the installed Pi extension, and PIDs that
+are visible to Workmux. Workmux sets `WORKMUX_TEAM_PROFILE` and
+`WORKMUX_TEAM_ROLE` for the command, and a unique `WORKMUX_TEAM_LAUNCH_ID` for
+each Pi launch.
 
-Reset stops both old workers before starting their replacements in the same
-panes. It does not restart the master or retile the tab. Workers can hand off
-work through shared files rather than carrying over chat history. The launcher
-must not leave background jobs behind: workmux checks that pane leaders and
-registered Pi processes exit, not that every descendant has stopped.
+**Bubblewrap filesystem guardrail.** `team launch bwrap` starts Pi in the
+current pane and requires Bubblewrap 0.11 or newer and working Linux user
+namespaces. The project is read-only unless you grant writes. Use repeatable
+`--read-only` and `--read-write` flags for existing paths, relative to the
+project root or absolute. A child mount can override its parent, so the design
+worker above can write to `notes/` but not `src/`. To make the whole project
+writable, use `--read-write=.` without `--read-only=.`. To pass arguments to Pi, put
+them after `--`, for example `-- --append-system-prompt 'Record design notes in notes/'`.
 
-Successful reset prints a JSON object such as `{"slave 1": 172, "slave 2": 173}`.
-Status prints the same object for a complete, current pair, or `null` when no
-pair is available. Registration means Pi started, not that another extension
-or messaging service is ready. The PIDs describe a snapshot, not a guarantee
-that the workers are still running when you use them.
+The guardrail is for accidental edits, **not security isolation**. Pi gets
+private temporary state (with a copy-on-write view of its agent configuration),
+but keeps network access, tmux and Peloton access, and host-visible PIDs. Tools
+and packages outside the paths available in Bubblewrap may need explicit
+read-only mounts. A launch failure never falls back to unrestricted Pi.
 
-A failed reset reports diagnostics on stderr without a partial pair. You can
-retry explicitly if workmux can still verify pane ownership and teardown. It
-refuses to replace a missing or repurposed worker, including after an
-interruption that leaves ownership or teardown uncertain. Exited worker panes
-stay available for reset, so close the tab explicitly to end a managed team.
-`team clear` remains available for older in-place teams; it only forgets the
-team and does not stop any process.
+A failed reset prints diagnostics without publishing a partial pair. Workmux
+can check that the profile exists before stopping workers, but cannot predict
+whether an arbitrary shell command will succeed. Review any failure output in
+the worker panes and retry with a corrected profile. Workmux refuses to replace
+missing or repurposed panes. Exited worker panes stay available for reset.
+Profile commands must not leave background jobs behind: Workmux checks that
+pane leaders and registered Pi processes exit, not that every descendant has
+stopped. Close the tab to end a managed team, or use `team clear` to forget its
+assignments without stopping any process.
+
+Teams created with the former standalone launcher are not migrated. Close
+those tabs and create teams using project profiles instead.
 
 #### Mark team windows in the status bar
 

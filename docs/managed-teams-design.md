@@ -1,7 +1,7 @@
 # Managed team panes: design and feasibility
 
-Status: first implementation complete. Managed mode is opt-in and does not
-add a Peloton dependency or a profile configuration file.
+Status: implemented. Managed mode is opt-in through project profiles in
+`.workmux/config.toml` and does not add a Peloton dependency.
 
 See the README for usage. This document records the design, implementation
 constraints, and feasibility probes.
@@ -23,18 +23,17 @@ allowed directories. This is a workflow guardrail, not a security boundary.
   layout intact. Refuse to overwrite a missing, moved, or repurposed worker
   pane. Use an explicit opt-in at `team new` when creating a dedicated tab;
   don't adopt existing teams.
-- **The launcher** is a trusted, user-selected executable, not a language for
-  configuring Bubblewrap. Save the initial absolute checkout directory at team
-  creation, use it for every launch, and pass the profile as one argument, the
-  worker role in `WORKMUX_TEAM_ROLE`, and a unique ID in
-  `WORKMUX_TEAM_LAUNCH_ID`. The profile starts a fresh Pi conversation
-  and selects the writable paths. It must keep the terminal attached to the
-  foreground program; preserve `TMUX`, `TMUX_PANE`, the launch ID, and access
-  to the notification extension and tmux socket; and stop its work on teardown
-  rather than leave any old jobs running. For this workflow it must keep
-  host-visible PIDs and access to the same Peloton socket directory. Sharing
-  the network namespace is not required for Peloton's pathname Unix sockets.
-  The launcher need not print anything for workmux to consume.
+- **The project profile** is a trusted shell command. Save the absolute
+  project directory at team creation and use it for every launch. Provide the
+  selected profile as `WORKMUX_TEAM_PROFILE`, the role as `WORKMUX_TEAM_ROLE`,
+  and a unique ID as `WORKMUX_TEAM_LAUNCH_ID`. The command starts a fresh Pi
+  conversation and can run the built-in Bubblewrap launcher to restrict writable
+  paths. It must keep Pi attached to the foreground terminal; preserve `TMUX`,
+  `TMUX_PANE`, the launch ID, and access to the notification extension and tmux
+  socket; and stop its work on teardown rather than leave jobs running. It must
+  keep host-visible PIDs and, when using Peloton, access to the same Peloton
+  socket directory. Sharing the network namespace is not required for Peloton's
+  pathname Unix sockets. Workmux does not consume the command's output.
 - **`workmux-notify`** reports `launch-id:process.pid` over `TMUX` and
   `TMUX_PANE` on an interactive `session_start` with reason `startup`, and only
   when `WORKMUX_TEAM_LAUNCH_ID` is set. In the same tmux command queue, write
@@ -50,37 +49,38 @@ allowed directories. This is a workflow guardrail, not a security boundary.
   messaging side, without blindly resending a message whose delivery status
   is unclear. Workmux does not depend on or query Peloton.
 
-## CLI and launcher contract
+## CLI and profile contract
 
 ```sh
-workmux team new --launcher /path/to/launch-worker --profile design
-workmux team reset --profile implementation
+workmux team new --profile lead
+workmux team reset --profile design
 workmux team status --json
 ```
 
-- `team new`: `--launcher` opts in and requires an initial `--profile`. Save
-  the resolved executable and reuse it with each selected profile as its first
-  argument (`launch-worker design`, not a shell-parsed command string). Insert
-  a detached tab after the calling tab. Wait for both workers to register
-  before launching the master Pi and selecting the new tab. On setup failure,
-  leave the caller intact and remove the new tab only if its remaining panes
-  are still owned. Plain `team new` starts an unmanaged team.
+- `team new`: `--profile` selects the master command and opts in to managed
+  workers. Insert a detached tab after the calling tab, reserve the worker
+  panes, and launch only the master before selecting the new tab. On setup
+  failure, leave the caller intact and remove the new tab only if its remaining
+  panes are still owned. An optional wait for master registration does not roll
+  back a created team. Plain `team new` starts an unmanaged team.
 - `team reset`: the master invokes this through Pi's `bash` tool. Resolve the
   original master pane via `TMUX` and `TMUX_PANE`; don't require the calling
-  subprocess to be in the foreground, and don't send terminal input. Reuse
-  the saved launcher and directory. Success writes one JSON pair to stdout;
-  failure is nonzero with diagnostics on stderr and no partial pair on stdout.
-- `team status --json`: a read-only way to get the initial pair once the master
-  starts or inspect the current generation after a reset. Both commands use
-  `{"slave 1": 172, "slave 2": 173}` for a complete, current pair; status prints
-  `null` when no pair is available. Human-readable status remains the default. `team refresh` and
+  subprocess to be in the foreground, and don't send terminal input. Load the
+  selected worker profile from the saved project's `.workmux/config.toml`.
+  Success writes one JSON pair to stdout; failure is nonzero with diagnostics
+  on stderr and no partial pair on stdout.
+- `team status --json`: a read-only way to inspect the current generation. Both
+  commands use `{"slave 1": 172, "slave 2": 173}` for a complete, current pair;
+  status prints `null` when the workers are still reserved or no pair is
+  available. Human-readable status remains the default. `team refresh` and
   `team clear` keep their existing meanings; clear must not stop any process.
 
-The script interprets profile names such as `design` and `implementation`.
-Workmux validates the saved executable, checkout, and pane ownership before
-stopping anything; it doesn't know whether a profile name or its mount rules
-are valid inside the script. A launcher that rejects a profile is a startup
-failure. Workmux doesn't capture or parse the pane's terminal output.
+Workmux resolves the profile and checks the directory and pane ownership before
+stopping workers. The command runs through non-login `sh -c` in the saved
+project directory. Arguments after `--` become shell positional parameters;
+`new` passes them only to the master, and `reset` passes them to both workers.
+Workmux cannot preflight arbitrary shell commands and does not capture or parse
+pane output.
 
 ## Reset protocol
 
@@ -91,8 +91,8 @@ failure. Workmux doesn't capture or parse the pane's terminal output.
    crash-released lock, such as a private file lock. Keep enough transition
    state to recognize an interrupted reset. A bare tmux `wait-for -L` lock is
    not released when the acquiring client exits.
-2. Preflight the launcher, checkout, and ownership of both workers before
-   stopping either.
+2. Preflight the profile, project directory, and ownership of both workers
+   before stopping either.
    Store ownership separately from Pi registration: stable pane and window IDs
    and the tracked pane leader's process incarnation (PID plus start identity),
    not just the pane ID or a persistent tmux option. Stamp the new pane leader
@@ -107,14 +107,14 @@ failure. Workmux doesn't capture or parse the pane's terminal output.
    `remain-on-exit` and respawn into a short-lived no-op leave a dead pane in
    place. Use `pane_dead`, not the presence of `pane_pid`, to identify dead
    panes and respawn them without `-k` so a manually started live job is not
-   replaced. Confirm that the tracked launcher and Pi processes exited before
-   the next round (Linux pidfds work for exact-process waits). This does
+   replaced. Confirm that the tracked pane leaders and Pi processes exited
+   before the next round (Linux pidfds work for exact-process waits). This does
    **not** guarantee cleanup of descendants that outlive those processes.
    Supporting such jobs requires additional supervision.
-4. Start both profiles. In one final snapshot verify both pane assignments,
-   live process identities, and registrations for this reset. Return a
-   machine-readable role-to-PID pair on the **reset command's** stdout, not the
-   launcher's. Status also exposes a pair only after its generation is
+4. Run the selected profile in both worker panes. In one final snapshot verify
+   both pane assignments, live process identities, and registrations for this
+   reset. Return a machine-readable role-to-PID pair on the **reset command's**
+   stdout, not the profile command's. Status also exposes a pair only after its generation is
    committed. On timeout or a one-worker failure during reset, report
    per-worker diagnostics, close the pending launch IDs to late registrations,
    and leave owned panes available for inspection and an explicit retry. After an
@@ -130,7 +130,7 @@ failure. Workmux doesn't capture or parse the pane's terminal output.
   lifecycle. Keep the window-scoped role assignment and pane border formats
   compatible. Use a private lock per tmux server incarnation and window, and
   store the pending/committed generation in a window option. Worker pane
-  options track the launcher incarnation independently of Pi registration.
+  options track the pane leader's incarnation independently of Pi registration.
   The Linux worker entry point uses a one-use spawn token, so a bare tmux
   respawn cannot replay a managed launch. If interruption makes ownership or
   teardown ambiguous, refuse rather than guessing. Clear team metadata without
@@ -142,7 +142,7 @@ failure. Workmux doesn't capture or parse the pane's terminal output.
 - Extend the Node tests for `workmux/resources/pi-notify.ts`: startup-only
   registration, expected ID guard, and unchanged notification/activity/reload
   behavior. Extend private tmux integration and completion tests: dedicated tab
-  insertion, rollback and teardown; literal launcher arguments and checkout
+  insertion, rollback and teardown; literal profile arguments and project
   paths; successful in-place reset after reordering; partial startup and retry;
   stale registration; concurrent reset; interrupted reset with no usable pair;
   and refusal to overwrite a manually repurposed pane. Check pane IDs, layout,
