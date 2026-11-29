@@ -211,7 +211,7 @@ class InputTests(unittest.TestCase):
 
     def test_team_reset_uses_calling_pane_and_its_socket(self):
         socket = "/tmp/socket,with,commas"
-        pair = '{"slave 1": 172, "slave 2": 173}'
+        pair = '{"teammate 1": 172, "teammate 2": 173}'
         with patch.dict(os.environ, {"TMUX": f"{socket},1234,0", "TMUX_PANE": "%3"}, clear=True), \
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.reset_team", return_value=pair) as reset, \
                 patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -233,7 +233,7 @@ class InputTests(unittest.TestCase):
             with self.subTest(env=env, flags=flags), patch.dict(os.environ, env, clear=True), \
                     patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 self.assertEqual(main([*flags, "team", "reset", "--profile", "implementation"]), 1)
-                self.assertIn("master pane", stderr.getvalue())
+                self.assertIn("lead pane", stderr.getvalue())
                 tmux.assert_not_called()
 
     def test_team_reset_rejects_a_replaced_server_at_the_same_socket(self):
@@ -242,7 +242,7 @@ class InputTests(unittest.TestCase):
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
             tmux.return_value.run.return_value = "5678"
             self.assertEqual(main(["team", "reset", "--profile", "implementation"]), 1)
-            self.assertIn("server for the master pane has changed", stderr.getvalue())
+            self.assertIn("server for the lead pane has changed", stderr.getvalue())
             reset.assert_not_called()
 
     def test_team_new_rejects_another_server_or_stale_pane_context(self):
@@ -267,21 +267,23 @@ class InputTests(unittest.TestCase):
                 self.assertIn("unrecognized arguments: review (put Pi arguments after --)", stderr.getvalue())
                 tmux.assert_not_called()
 
-    def test_team_new_rejects_the_removed_launcher_option(self):
-        with patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            with self.assertRaises(SystemExit) as error:
-                main(["team", "new", "--profile", "lead", "--launcher", "value"])
-            self.assertEqual(error.exception.code, 2)
-            self.assertIn("unrecognized arguments: --launcher", stderr.getvalue())
-            tmux.assert_not_called()
+    def test_team_new_rejects_removed_options(self):
+        for options in (["--launcher", "value"], ["--wait-for-master"]):
+            with self.subTest(options=options), patch("workmux.cli.Tmux") as tmux, \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    main(["team", "new", "--profile", "lead", *options])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(f"unrecognized arguments: {options[0]}", stderr.getvalue())
+                tmux.assert_not_called()
 
-    def test_team_new_passes_the_master_profile_and_pi_arguments(self):
+    def test_team_new_passes_the_lead_profile_and_pi_arguments(self):
         with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team", return_value=None) as new:
             tmux.return_value.run.return_value = "1234"
             pi_args = ("--name=initial design", "--help")
-            self.assertEqual(main(["team", "new", "--profile", "lead", "--wait-for-master", "--", *pi_args]), 0)
-            new.assert_called_once_with(tmux.return_value, "%3", profile="lead", wait_for_master=True,
+            self.assertEqual(main(["team", "new", "--profile", "lead", "--wait-for-pid", "--", *pi_args]), 0)
+            new.assert_called_once_with(tmux.return_value, "%3", profile="lead", wait_for_pid=True,
                                         pi_args=pi_args)
 
     def test_team_launch_bwrap_passes_literal_pi_arguments_without_selecting_a_server(self):

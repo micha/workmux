@@ -441,16 +441,16 @@ From a shell in a workmux workspace, run `workmux team new`. Put `pi` on that
 shell's `PATH` first; no workmux agent plugin is required for a plain team.
 
 Workmux inserts the team tab immediately after the calling tab and selects its
-master pane. The original shell and layout stay intact. The team tab has a
-sidebar and three side-by-side Pi panes: master, slave 1, and slave 2. All three
-use the tmux session environment with the caller's `PATH` and working directory.
-They share files, not chat history. There is no automatic delegation or edit
-isolation.
+lead pane. The original shell and layout stay intact. The team tab has a
+sidebar and three side-by-side Pi panes: lead, teammate 1 (the liaison), and
+teammate 2. All three use the tmux session environment with the caller's `PATH`
+and working directory. They share files, not chat history. There is no automatic
+delegation or edit isolation.
 
 Put per-run Pi arguments after `--`, for example
 `workmux team new -- --name 'initial design'`. `new` passes them only to the
-master, even when it starts workers. Workmux does not carry the arguments over
-to future team commands. Keep Workmux options such as `--wait-for-master`
+lead, even when it starts teammates. Workmux does not carry the arguments over
+to future team commands. Keep Workmux options such as `--wait-for-pid`
 before `--`.
 
 Run `workmux team status` from the team tab to see the role assignments. They
@@ -458,25 +458,34 @@ follow pane IDs, not pane positions or running processes. Closing a role's pane
 or moving it to another tab marks it missing. Within the same workspace, tmux's
 `move-window` and `swap-window` can reorder whole tabs without changing teams.
 
-For worker discovery, install the Workmux Pi extension (`workmux install pi`)
-before creating the team. From the master pane (including Pi's `bash` tool),
-run `workmux team status --json`. For either a plain or managed team it returns
-a pair such as `{"slave 1": 172, "slave 2": 173}`, or `null` if either worker
-has no current registration. Plain teams start without waiting for registration.
-These are Pi process IDs, not tmux pane IDs. They describe a snapshot of the
-running workers, not whether a separate messaging extension is ready.
+Install or update the Workmux Pi extension (`workmux install pi`) before
+creating the team to enable Pi PID discovery and built-in role guidance. From
+the lead pane (including Pi's `bash` tool), run `workmux team status --json`.
+For either a plain or managed team it returns a pair such as
+`{"teammate 1": 172, "teammate 2": 173}`, or `null` if either teammate has no
+current registration. Plain teams start without waiting for registration. These
+are Pi process IDs, not tmux pane IDs, and registration does not guarantee that
+a separate messaging extension is ready.
 
-To create a team and contact its master programmatically, run
-`workmux team new --wait-for-master` (also works with `--profile`). It requires
-the Workmux Pi extension and prints just the registered master's Pi PID. If
+Give the task to the lead. The guidance asks the lead to delegate through the
+liaison, the teammates to work as equals and cross-check each other's work, and
+the liaison to send one agreed result or request a decision from the lead. For
+agents to message one another, also configure a separate `peer_send` provider
+such as Peloton. Workmux supplies the guidance, not message delivery, and does
+not enforce the communication route.
+
+To create a team and contact its lead programmatically, run
+`workmux team new --wait-for-pid` (also works with `--profile`). It requires
+the Workmux Pi extension and prints just the registered lead's Pi PID. If
 registration fails or times out, the command exits nonzero without a PID and
 does not roll back the new team. Plain panes still close normally on exit.
-Without the flag, `new` does not wait for the master. Text `team status` shows
-its PID once registered; `status --json` still reports only the worker pair.
-Registration does not guarantee a separate messaging extension is ready.
+Without the flag, `new` does not wait for the lead. Text `team status` shows
+its PID once registered; `status --json` still reports only the teammate pair.
+Scripts using the former wait flag or worker JSON keys must update. Recreate an
+already-running team launched under the former role names to get the guidance.
 
 Close the team tab to end the team and remove its metadata. A plain team tab
-also closes automatically after the last Pi pane exits; exiting the master
+also closes automatically after the last Pi pane exits; exiting the lead
 alone doesn't stop the others. tmux handles tab renumbering according to the
 session's `renumber-windows` setting. No `workmux team clear` is needed.
 
@@ -498,10 +507,10 @@ command = 'exec workmux team launch bwrap --read-only=. --read-write=src/ --read
 ```
 
 From the project root, run `workmux team new --profile lead`. This starts the
-master and reserves two empty worker panes. From the master, run
+lead and reserves two empty worker panes. From the lead, run
 `workmux team reset --profile design` to start both workers. After design,
 `workmux team reset --profile build` replaces them in place without restarting
-the master. `workmux team status` shows the reserved panes or their profiles and
+the lead. `workmux team status` shows the reserved panes or their profiles and
 any writable paths reported by the launcher. `status --json` returns `null`
 until both workers register, then returns their Pi PID pair. Successful reset
 prints the new pair in the same format.
@@ -570,7 +579,8 @@ windows. If you already customize the formats, replace just `#W` with
 
 #### Show team roles on pane borders
 
-To show `[master]` and similar labels on team panes, add this to `~/.tmux.conf`:
+To show `[lead]`, `[teammate 1 · liaison]`, and `[teammate 2]` on team panes,
+add this to `~/.tmux.conf`:
 
 ```tmux
 set -g pane-border-status top
@@ -580,9 +590,8 @@ set -g pane-border-format '#{?#{E:@workmux-team-role},[#{E:@workmux-team-role}],
 `#{E:@workmux-team-role}` expands to the current pane's role, or is empty for a
 non-member pane. The example falls back to the normal pane title for those panes.
 With this format, the sidebar also labels agent rows with their roles, for
-example `✦ 2.1:[master]`. Workmux doesn't change your border settings. If an
-older team is missing the role format, run `workmux team refresh` in its tab
-without restarting Pi.
+example `✦ 2.1:[lead]`. Workmux doesn't change your border settings. To update
+the role labels of an older tab, run `workmux team refresh` in that tab.
 
 ### Optional isolated-server workflow
 

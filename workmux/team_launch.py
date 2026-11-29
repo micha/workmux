@@ -187,7 +187,7 @@ def _plan(read_only: list[str], read_write: list[str], pi_options: list[str], en
     lock = Path("/tmp") / f"workmux-teams-{os.getuid()}"
     if any(grant.is_relative_to(root) for grant in (*rw, *ro) for root in (peloton, lock)):
         raise WorkmuxError("The Peloton and Workmux lock directories are reserved by the bwrap launcher.")
-    if env.get("WORKMUX_TEAM_ROLE") == "master":
+    if env.get("WORKMUX_TEAM_ROLE") == "lead":
         # Match the fixed per-UID directory in teams._lock. Keep the lock shared
         # with host invocations of team reset even though /tmp is private.
         try:
@@ -255,7 +255,7 @@ def _report(plan: _Plan, env: dict[str, str]) -> None:
             return
         leader = os.getsid(0)
         guard = f"#{{&&:#{{==:#{{pane_tty}},{tty}}},#{{==:#{{pane_pid}},{leader}}}}}"
-        if env.get("WORKMUX_TEAM_ROLE") == "master":
+        if env.get("WORKMUX_TEAM_ROLE") == "lead":
             guard = f"#{{&&:{guard},#{{==:#{{{LEADER}}},{leader}}}}}"
         if launch := env.get("WORKMUX_TEAM_LAUNCH_ID"):
             if not re.fullmatch(r"[0-9a-f]{32}", launch):

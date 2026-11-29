@@ -64,7 +64,8 @@
   foreground terminal before reporting or sending terminal payloads.
 - `workmux/resources/`: bundled Pi/OpenCode lifecycle extensions and Codex/Claude
   hook/plugin JSON. Use native events and root-session identity, not transcripts
-  or guesses from tool output.
+  or guesses from tool output. The reviewable Pi team guidance lives under
+  `workmux/resources/prompts/pi/team/` and is embedded at plugin install time.
 - `workmux/cli.py`: argument parsing, socket inference, and error reporting.
 - `workmux/completion.py`: opt-in Bash completion from the argparse parser.
   Use bounded, read-only queries on the same server as the command; never start
@@ -128,17 +129,19 @@
   roll back the new tab only if its remaining panes are still owned. Plain team
   panes close on exit; managed worker panes must remain available for reset.
 - An explicit project profile runs trusted `.workmux/config.toml` shell code
-  in the saved project directory. Profile creation launches only the master;
+  in the saved project directory. Profile creation launches only the lead;
   the first reset starts the reserved workers. Do not read project profiles
   for ordinary status or plain team creation. Resolve a new profile before
   stopping any workers; launch errors must leave panes retryable.
 - Publish a worker PID pair only for two live registered workers in their
-  assigned panes. Plain teams do not wait unless asked for the master's PID;
+  assigned panes. Plain teams do not wait unless asked for the lead's PID;
   never undo a created team because that optional wait failed. Managed teams
   check pane and process ownership before replacing workers and publish only
   pairs from the same committed generation. Never act on a missing or
   repurposed pane. Pi registers a matching launch only at interactive process
-  startup, independently of activity and reload.
+  startup, independently of activity and reload. Append only the shared and
+  current-role guidance after verifying live interactive team membership. Role
+  guidance must not replace existing prompts or impose a messaging restriction.
 
 ## Development and validation
 

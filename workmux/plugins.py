@@ -16,6 +16,13 @@ HARNESSES = ("pi", "opencode", "codex", "claude")
 PI_FILENAME = "workmux-notify.ts"
 _HEADER = "// workmux-managed: pi-notify sha256="
 _ZERO_HASH = "0" * 64
+_PI_PROMPTS = {
+    "shared": "shared.md",
+    "lead": "lead.md",
+    "teammate 1": "teammate-1-liaison.md",
+    "teammate 2": "teammate-2.md",
+}
+_PI_PROMPT_SLOT = b"/* workmux:team-prompts */ {}"
 
 
 @dataclass(frozen=True)
@@ -63,7 +70,16 @@ def pi_agent_dir(directory: str | None = None) -> Path:
 
 
 def _content(spec: _File) -> bytes:
-    body = files("workmux").joinpath("resources", spec.resource).read_bytes()
+    resources = files("workmux").joinpath("resources")
+    body = resources.joinpath(spec.resource).read_bytes()
+    if spec.kind == "pi-notify":
+        directory = resources.joinpath("prompts", "pi", "team")
+        prompts = {key: directory.joinpath(name).read_text(encoding="utf-8").strip()
+                   for key, name in _PI_PROMPTS.items()}
+        if body.count(_PI_PROMPT_SLOT) != 1 or not all(prompts.values()):
+            raise WorkmuxError("Invalid bundled Pi team prompt resources.")
+        # JSON string literals preserve Markdown verbatim without TS interpolation.
+        body = body.replace(_PI_PROMPT_SLOT, json.dumps(prompts, indent=2).encode("ascii"), 1)
     if spec.kind == "codex-hooks":
         data = json.loads(body)
         for event, groups in data["hooks"].items():

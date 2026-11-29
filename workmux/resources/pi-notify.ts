@@ -39,11 +39,45 @@ function interactiveTmuxTarget(ctx: ExtensionContext): { pane: string; socket: s
 const equals = (option: string, expected: string) => `#{==:#{${option}},${expected}}`;
 const expectedLaunchOption = "@workmux_team_expected_launch";
 const teamRegistrationOption = "@workmux_team_registration";
+const teamRoles = ["lead", "teammate 1", "teammate 2"] as const;
+type TeamRole = typeof teamRoles[number];
+// `workmux install pi` embeds the reviewed Markdown here before checksumming.
+const teamPrompts: Partial<Record<TeamRole | "shared", string>> = /* workmux:team-prompts */ {};
+
+function teamLaunchId(): string | undefined {
+  const launch = process.env.WORKMUX_TEAM_LAUNCH_ID;
+  if (launch && /^[0-9a-f]{32}$/.exec(launch)?.[0] === launch) return launch;
+}
+
+async function activeTeamRole(pi: ExtensionAPI, ctx: ExtensionContext): Promise<TeamRole | undefined> {
+  const role = teamRoles.find((candidate) => candidate === process.env.WORKMUX_TEAM_ROLE);
+  const launch = teamLaunchId();
+  const target = interactiveTmuxTarget(ctx);
+  if (!role || !launch || !target) return;
+  const { socket, pane } = target;
+  // Recheck at each run: clear, pane moves and manual respawns can invalidate
+  // the startup environment. Use the team's pane IDs rather than display labels.
+  const format = ["#{pane_dead}", `#{${expectedLaunchOption}}`, `#{${teamRegistrationOption}}`,
+    `#{m:*${launch}*,#{pane_start_command}}`, "#{@workmux-team}"].join("\t");
+  try {
+    const result = await pi.exec("tmux", ["-S", socket, "display-message", "-p", "-t", pane, format],
+      { timeout: 1000, maxBuffer: 4096 });
+    if (result.code !== 0) return;
+    const [dead, expected, registration, marker, metadata] = result.stdout.split("\t");
+    if (dead !== "0" || expected !== launch || registration !== `${launch}:${process.pid}` || marker !== "1") return;
+    const ids = JSON.parse(metadata)?.panes;
+    if (Array.isArray(ids) && ids.length === teamRoles.length && new Set(ids).size === ids.length &&
+        ids.every((id) => typeof id === "string" && /^%[0-9]+$/.exec(id)?.[0] === id) &&
+        ids[teamRoles.indexOf(role)] === pane) return role;
+  } catch {
+    // Missing server, moved/closed pane or invalid metadata: no team guidance.
+  }
+}
 
 async function registerTeamWorker(pi: ExtensionAPI, ctx: ExtensionContext, reason: string): Promise<void> {
   if (reason !== "startup") return;
-  const launch = process.env.WORKMUX_TEAM_LAUNCH_ID;
-  if (!launch || /^[0-9a-f]{32}$/.exec(launch)?.[0] !== launch) return;
+  const launch = teamLaunchId();
+  if (!launch) return;
   const target = interactiveTmuxTarget(ctx);
   if (!target) return;
   // Check and write in the same command queue. Workmux can invalidate the
@@ -257,6 +291,15 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     await Promise.all([reload.stop(), report(ctx, "idle")]);
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    const sections = event.systemPromptOptions?.sections;
+    if (!sections || !teamPrompts.shared) return;
+    const role = await activeTeamRole(pi, ctx);
+    const guidance = role && teamPrompts[role];
+    if (guidance) sections.workmux_team = `${teamPrompts.shared}\n\n${guidance}`;
+    else delete sections.workmux_team;
   });
 
   pi.on("agent_start", (_event, ctx) => {

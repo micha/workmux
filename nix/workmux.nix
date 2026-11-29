@@ -17,7 +17,7 @@ pkgs.python3Packages.buildPythonApplication {
         relative = pkgs.lib.removePrefix ((toString source) + "/") (toString path);
         packagePath = relative == "workmux" || pkgs.lib.hasPrefix "workmux/" relative;
         resourcePath = pkgs.lib.hasPrefix "workmux/resources/" relative &&
-          builtins.any (suffix: pkgs.lib.hasSuffix suffix relative) [ ".ts" ".mjs" ".json" ];
+          builtins.any (suffix: pkgs.lib.hasSuffix suffix relative) [ ".ts" ".mjs" ".json" ".md" ];
       in
       toString path == toString source ||
       relative == "pyproject.toml" || relative == "README.md" ||

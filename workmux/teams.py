@@ -23,7 +23,10 @@ from .team_worker import EXPECTED, LEADER, OWNER, REFUSED, REGISTRATION, SPAWN, 
 _OPTION = "@workmux-team"
 _LEGACY_NAME_OPTION = "@workmux-team-name"
 _ROLE_OPTION = "@workmux-team-role"
-_ROLES = ("master", "slave 1", "slave 2")
+_LEAD = "lead"
+_ROLES = (_LEAD, "teammate 1", "teammate 2")
+_ROLE_LABELS = (_LEAD, "teammate 1 · liaison", "teammate 2")
+_LEGACY_ROLE_LABELS = ("master", "slave 1", "slave 2")
 _MANAGED = "@workmux_team_id"
 _STATE = "@workmux_team_generation"
 _LAUNCH_ID = "WORKMUX_TEAM_LAUNCH_ID"
@@ -99,42 +102,45 @@ def _decode_team(raw: str) -> tuple[list[str], _Managed | None, str | None]:
     return ids, managed, legacy_name if isinstance(legacy_name, str) else None
 
 
-def _role_format(ids: list[str]) -> str:
+def _role_format(ids: list[str], labels: tuple[str, ...] = _ROLE_LABELS) -> str:
     # Evaluate the role against the current pane ID *in this window*. A pane
     # moved out immediately stops matching, with no hooks or stale pane options.
     role_format = ""
-    for role, pane in zip(_ROLES, ids):
+    for label, pane in zip(labels, ids):
         # A literal %3 (and higher IDs) can be expanded as a time format.
         same_pane = "#{==:#{s/^%//:pane_id}," + pane.removeprefix("%") + "}"
-        role_format += "#{?" + same_pane + "," + role + ",}"
+        role_format += "#{?" + same_pane + "," + label + ",}"
     return role_format
 
 
-def _unset_owned(tmux: Tmux, window: str, option: str, value: str | None) -> tuple[str, ...]:
-    if value and tmux.run("show-options", "-wqv", "-t", window, option) == value:
+def _unset_owned(tmux: Tmux, window: str, option: str, *values: str | None) -> tuple[str, ...]:
+    expected = tuple(value for value in values if value)
+    if expected and tmux.run("show-options", "-wqv", "-t", window, option) in expected:
         return ";", "set-option", "-wqu", "-t", window, option
     return ()
 
 
-def _clear(tmux: Tmux, window: str, role_format: str | None = None, legacy_name: str | None = None) -> None:
+def _clear(tmux: Tmux, window: str, ids: list[str] | None = None, legacy_name: str | None = None) -> None:
+    # Clear an exact owned label, including from teams created before the rename.
+    role_formats = (_role_format(ids), _role_format(ids, _LEGACY_ROLE_LABELS)) if ids is not None else ()
     tmux.run("set-option", "-wqu", "-t", window, _OPTION,
-             *_unset_owned(tmux, window, _ROLE_OPTION, role_format),
+             *_unset_owned(tmux, window, _ROLE_OPTION, *role_formats),
              *_unset_owned(tmux, window, _LEGACY_NAME_OPTION, legacy_name))
 
 
 def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
-             wait_for_master: bool = False, pi_args: tuple[str, ...] = ()) -> int | None:
+             wait_for_pid: bool = False, pi_args: tuple[str, ...] = ()) -> int | None:
     if not source:
         raise WorkmuxError("Run team new from inside a workmux pane.")
     caller = tmux.pane(source)
     tmux.require_workspace(caller.session)
     directory = os.getcwd()
-    master_token = uuid4().hex
-    master_launch = None
+    lead_token = uuid4().hex
+    lead_launch = None
     executable = ""
     if profile is not None:
         _require_linux()
-        master_launch = _resolve_launch(directory, profile, pi_args=pi_args)
+        lead_launch = _resolve_launch(directory, profile, pi_args=pi_args)
     else:
         pi = shutil.which("pi")
         if pi is None:
@@ -142,12 +148,12 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
         executable = os.path.abspath(pi)
 
     start_directory = tmux_argument(directory.replace("#", "##"))  # -c expands tmux formats.
-    window, master = tmux.run("new-window", "-ad", "-t", caller.session + ":" + caller.window,
-                              "-n", "team", "-c", start_directory, "-P", "-F",
-                              "#{window_id}\t#{pane_id}", "").split("\t")
+    window, lead = tmux.run("new-window", "-ad", "-t", caller.session + ":" + caller.window,
+                           "-n", "team", "-c", start_directory, "-P", "-F",
+                           "#{window_id}\t#{pane_id}", "").split("\t")
     target = caller.session + ":" + window
     empty = _eq("pane_pid", "")
-    owned = {master: empty}
+    owned = {lead: empty}
     path = "PATH=" + os.environ.get("PATH", os.defpath)
 
     def start_pi(pane: str, role: str, launch: str, args: tuple[str, ...] = ()) -> None:
@@ -164,28 +170,28 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
                           *_worker_args(window, launch, "pi", _payload([executable, *args]))))
 
     try:
-        sidebar = tmux.add_sidebar(master)
+        sidebar = tmux.add_sidebar(lead)
         sidebar_pid = tmux.run("display-message", "-p", "-t", target + "." + sidebar, "#{pane_pid}")
         owned[sidebar] = _all(_eq("@workspace-sidebar", "1"), _eq("pane_pid", sidebar_pid))
-        tmux._ensure_focus_hooks(master)
+        tmux._ensure_focus_hooks(lead)
         try:
-            _, left, right = split_sizes(tmux.pane(master).width, 3)
+            _, left, right = split_sizes(tmux.pane(lead).width, 3)
         except ValueError as error:
             raise WorkmuxError(str(error)) from error
         widths = (left + right + 1, right)
-        if master_launch is not None:
+        if lead_launch is not None:
             managed = _Managed(uuid4().hex, directory)
             with _lock(tmux, window):
-                _new_managed(tmux, window, master, managed, widths, owned)
-                owner = f"{managed.id}.{master_token}"
-                owned[master] = "#{||:" + empty + "," + _marker(owner) + "}"
-                _checked(tmux, target + "." + master, empty,
-                         _command("respawn-pane", "-t", master, "-e", f"{SPAWN}={owner}",
-                                  "-e", f"{_ROLE}=master", "-e", f"{_LAUNCH_ID}={master_token}",
-                                  *_worker_args(window, owner, "master", master_launch.payload(directory)),
-                                  ";", *_stamp(master, owner, master_token, master_launch.profile)))
+                _new_managed(tmux, window, lead, managed, widths, owned)
+                owner = f"{managed.id}.{lead_token}"
+                owned[lead] = "#{||:" + empty + "," + _marker(owner) + "}"
+                _checked(tmux, target + "." + lead, empty,
+                         _command("respawn-pane", "-t", lead, "-e", f"{SPAWN}={owner}",
+                                  "-e", f"{_ROLE}={_LEAD}", "-e", f"{_LAUNCH_ID}={lead_token}",
+                                  *_worker_args(window, owner, "launch", lead_launch.payload(directory)),
+                                  ";", *_stamp(lead, owner, lead_token, lead_launch.profile)))
         else:
-            ids = [master]
+            ids = [lead]
             for width in widths:
                 pane = tmux.run("split-window", "-hdP", "-l", str(width), "-c", start_directory,
                                 "-t", target + "." + ids[-1], "-F", "#{pane_id}", "")
@@ -194,22 +200,22 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
             tmux.run(*_set(window, _OPTION, json.dumps({"panes": ids}), window=True), ";",
                      *_set(window, _ROLE_OPTION, _role_format(ids), window=True))
             for role, pane in zip(_ROLES, ids):
-                if pane == master:
-                    start_pi(pane, role, master_token, pi_args)
+                if pane == lead:
+                    start_pi(pane, role, lead_token, pi_args)
                 else:
                     start_pi(pane, role, uuid4().hex)
-        if not wait_for_master:
-            tmux.run("select-pane", "-t", target + "." + master, ";", "select-window", "-t", target)
+        if not wait_for_pid:
+            tmux.run("select-pane", "-t", target + "." + lead, ";", "select-window", "-t", target)
     except (WorkmuxError, OSError, KeyboardInterrupt):
         with suppress(WorkmuxError, OSError):
             _discard_new_tab(tmux, target, owned)
         raise
-    if wait_for_master:
+    if wait_for_pid:
         # Creation succeeded. Don't roll back a running team on an optional wait
-        # failure, even if a short-lived master has already lost its pane.
+        # failure, even if a short-lived lead has already lost its pane.
         with suppress(WorkmuxError):
-            tmux.run("select-window", "-t", target, ";", "select-pane", "-t", target + "." + master)
-        return _wait_for_master(tmux, window, master, master_token)
+            tmux.run("select-window", "-t", target, ";", "select-pane", "-t", target + "." + lead)
+        return _wait_for_lead_pid(tmux, window, lead, lead_token)
     return None
 
 
@@ -455,7 +461,7 @@ def _guard(window: str, team: _Managed, pane: _Pane) -> str:
 
 
 def _in_pane_session(process: _Process, leader: _Process) -> bool:
-    # A bwrap master can share host PIDs but lack ptrace access to other panes'
+    # A bwrap lead can share host PIDs but lack ptrace access to other panes'
     # environments. In that case require the guarded registration to name a
     # live descendant in the owned pane's original terminal session.
     pid = process.pid
@@ -522,7 +528,7 @@ def _registrations(ids: list[str], team: _Managed, state: _Generation, panes: di
         description = f"Pi registered (PID {process.pid})" if process else error or "no live Pi registration"
         diagnostics.append(f"{role} ({pane_id}): {description}")
     if ids[0] not in panes or panes[ids[0]].dead != "0" or panes[ids[0]].sidebar == "1":
-        diagnostics.append(f"master ({ids[0]}): pane is missing or moved")
+        diagnostics.append(f"{_LEAD} ({ids[0]}): pane is missing or moved")
         return None, diagnostics
     return (tuple(reports) if len(reports) == 2 else None), diagnostics
 
@@ -682,19 +688,19 @@ def reset_team(tmux: Tmux, source: str, profile: str, *, pi_args: tuple[str, ...
     with _lock(tmux, window):
         ids, team, _ = _team(tmux, window)
         if not team or source != ids[0]:
-            raise WorkmuxError("Run team reset from the managed team's original master pane.")
+            raise WorkmuxError("Run team reset from the managed team's original lead pane.")
         launch = _resolve_launch(team.directory, profile, pi_args=pi_args)
         state, panes = _snapshot(tmux, window, team, ids=ids)
         if state is None or source not in panes or panes[source].dead != "0":
-            raise WorkmuxError("Managed team state or original master pane is missing.")
+            raise WorkmuxError("Managed team state or original lead pane is missing.")
         if error := _owner_error(panes[source], team, require_remain=False):
-            raise WorkmuxError(f"Original master pane: {error}")
+            raise WorkmuxError(f"Original lead pane: {error}")
         return _run_generation(tmux, window, ids, team, state, panes, launch)
 
 
-def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed,
+def _new_managed(tmux: Tmux, window: str, lead: str, team: _Managed,
                  widths: tuple[int, int], owned: dict[str, str]) -> None:
-    ids = [master]
+    ids = [lead]
     for width in widths:
         owner = f"{team.id}.{uuid4().hex}"
         pane = tmux.run("split-window", "-hdP", "-l", str(width), "-c",
@@ -721,7 +727,7 @@ def _new_managed(tmux: Tmux, window: str, master: str, team: _Managed,
 
 
 def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
-                   role_format: str, legacy_name: str | None = None) -> None:
+                   legacy_name: str | None = None) -> None:
     panes = {}
     with suppress(WorkmuxError):
         _, panes = _snapshot(tmux, window, team, read_generation=False)
@@ -736,7 +742,7 @@ def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
                 commands.extend(("set-option", "-pqu", "-t", pane.id, option, ";"))
             with suppress(WorkmuxError):
                 _checked(tmux, pane.id, _guard(window, team, pane), _command(*commands[:-1]))
-    _clear(tmux, window, role_format, legacy_name)
+    _clear(tmux, window, ids, legacy_name)
     tmux.run("if-shell", "-F", "-t", window, _eq(_MANAGED, team.id),
              _command("set-option", "-wqu", "-t", window, _STATE, ";", "set-option", "-wqu", "-t", window, _MANAGED))
 
@@ -784,21 +790,21 @@ def _live_slots(tmux: Tmux, window: str) -> dict[str, _Slot]:
     return slots
 
 
-def _wait_for_master(tmux: Tmux, window: str, master: str, launch: str) -> int:
+def _wait_for_lead_pid(tmux: Tmux, window: str, lead: str, launch: str) -> int:
     deadline = time.monotonic() + _START_TIMEOUT
-    context = f"Team tab {window} was created, but master Pi registration failed"
+    context = f"Team tab {window} was created, but lead Pi registration failed"
     while True:
         try:
-            slot = _live_slots(tmux, window).get(master)
+            slot = _live_slots(tmux, window).get(lead)
         except WorkmuxError as error:
             raise WorkmuxError(f"{context}: {error}") from error
         if slot is None or slot.expected != launch:
-            raise WorkmuxError(f"{context}: master pane {master} exited, moved, or changed.")
+            raise WorkmuxError(f"{context}: lead pane {lead} exited, moved, or changed.")
         if (pid := slot.pid()) is not None:
             return pid
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise WorkmuxError(f"{context} within {_START_TIMEOUT:g}s. Check pane {master} and install or update "
+            raise WorkmuxError(f"{context} within {_START_TIMEOUT:g}s. Check pane {lead} and install or update "
                                "the Workmux Pi extension (`workmux install pi`).")
         time.sleep(min(_POLL, remaining))
 
@@ -828,8 +834,8 @@ def team_status(tmux: Tmux, source: str, *, as_json: bool = False) -> str:
         pair = _plain_pair(slots, ids)
     if as_json:
         return json.dumps(pair)
-    master_slot = slots.get(ids[0])
-    master_pid = master_slot.pid() if master_slot else None
+    lead_slot = slots.get(ids[0])
+    lead_pid = lead_slot.pid() if lead_slot else None
     present = {pane.id for pane in tmux.panes(window) if not pane.sidebar}
     rows = []
     for index, (role, pane_id) in enumerate(zip(_ROLES, ids)):
@@ -840,7 +846,7 @@ def team_status(tmux: Tmux, source: str, *, as_json: bool = False) -> str:
         elif pane and pane.dead == "1":
             details.append("exited")
         if pane_id in present:
-            pid = (pair or {}).get(role) if index else master_pid
+            pid = (pair or {}).get(role) if index else lead_pid
             if pid is not None:
                 details.append(f"PID {pid}")
         if managed and not _owner_error(pane, managed, require_remain=False):
@@ -889,11 +895,10 @@ def _clear_current(tmux: Tmux, window: str) -> None:
     except WorkmuxError:
         _clear(tmux, window)
         return
-    role_format = _role_format(ids)
     if managed:
-        _clear_managed(tmux, window, ids, managed, role_format, legacy_name)
+        _clear_managed(tmux, window, ids, managed, legacy_name)
         return
-    _clear(tmux, window, role_format, legacy_name)
+    _clear(tmux, window, ids, legacy_name)
     for pane in ids:
         # Moved, missing, or repurposed panes are not ours to edit.
         guard = _all(_eq("window_id", window), _SLOT)
