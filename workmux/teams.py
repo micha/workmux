@@ -154,7 +154,7 @@ def _pi_runtime_args(pi_args: tuple[str, ...]):
                 break
 
 
-def _named_pi_args(name: str, pi_args: tuple[str, ...]) -> tuple[str, ...]:
+def _named_pi_args(name: str, pi_args: tuple[str, ...], *, teammate: str | None = None) -> tuple[str, ...]:
     if not name.strip() or "\x00" in name:
         raise WorkmuxError("A nonempty team task name is required.")
     options = _pi_runtime_args(pi_args)
@@ -173,6 +173,8 @@ def _named_pi_args(name: str, pi_args: tuple[str, ...]) -> tuple[str, ...]:
     # A fork always makes a new copy; with --session-id alone Pi might reopen.
     if session_id and not fork:
         return pi_args
+    if teammate is not None:
+        name += "-" + teammate.replace(" ", "")
     # Pi inspects some raw tokens (e.g. --agent-dir) without regard to their
     # position. A leading space makes a dash-prefixed name inert; Pi trims it.
     return ("--name", " " + name if name.startswith("-") else name, *pi_args)
@@ -199,7 +201,7 @@ class TeamRegistrationError(WorkmuxError):
 
 def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None = None,
              pi_args: tuple[str, ...] = ()) -> TeamStart:
-    pi_args = _named_pi_args(name, pi_args)
+    lead_args = _named_pi_args(name, pi_args)
     if not source:
         raise WorkmuxError("Run team new from inside a workmux pane.")
     caller = tmux.pane(source)
@@ -210,7 +212,7 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
     executable = ""
     if profile is not None:
         _require_linux()
-        lead_launch = _resolve_launch(directory, profile, pi_args=pi_args)
+        lead_launch = _resolve_launch(directory, profile, pi_args=lead_args)
     else:
         pi = shutil.which("pi")
         if pi is None:
@@ -226,7 +228,7 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
     owned = {lead: empty}
     path = "PATH=" + os.environ.get("PATH", os.defpath)
 
-    def start_pi(pane: str, role: str, launch: str, args: tuple[str, ...] = ()) -> None:
+    def start_pi(pane: str, role: str, launch: str, args: tuple[str, ...]) -> None:
         pane_target = target + "." + pane
         # Plain Pi panes disappear on exit even if the user retains exited panes
         # elsewhere. Do not use -k: a manually started job is not ours to replace.
@@ -271,9 +273,9 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
                      *_set(window, _ROLE_OPTION, _role_format(ids), window=True))
             for role, pane in zip(_ROLES, ids):
                 if pane == lead:
-                    start_pi(pane, role, lead_token, pi_args)
+                    start_pi(pane, role, lead_token, lead_args)
                 else:
-                    start_pi(pane, role, uuid4().hex)
+                    start_pi(pane, role, uuid4().hex, _named_pi_args(name, (), teammate=role))
     except (WorkmuxError, OSError, KeyboardInterrupt):
         with suppress(WorkmuxError, OSError):
             _discard_new_tab(tmux, target, owned)
@@ -679,7 +681,7 @@ def _close_registration(tmux: Tmux, window: str, team: _Managed, pane: _Pane) ->
 
 
 def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, previous: _Generation,
-                    panes: dict[str, _Pane], launch: _Launch) -> str:
+                    panes: dict[str, _Pane], worker_launches: tuple[_Launch, ...]) -> str:
     workers = []
     old = set(previous.processes)
     for role, pane_id in zip(_ROLES[1:], ids[1:]):
@@ -722,7 +724,7 @@ def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, pre
         stopped = replace(state, processes=())
         _write_state(tmux, window, team, state, stopped, workers)
         state = stopped
-        for role, pane, token in zip(_ROLES[1:], workers, state.launches):
+        for role, pane, token, launch in zip(_ROLES[1:], workers, state.launches, worker_launches):
             _respawn(tmux, window, team, pane, "launch", token, role, launch)
         deadline = time.monotonic() + _START_TIMEOUT
         while True:
@@ -753,20 +755,21 @@ def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, pre
 
 
 def reset_team(tmux: Tmux, source: str, profile: str, name: str, *, pi_args: tuple[str, ...] = ()) -> str:
-    pi_args = _named_pi_args(name, pi_args)
+    worker_args = tuple(_named_pi_args(name, pi_args, teammate=role) for role in _ROLES[1:])
     _require_linux()
     window = _window(tmux, source)
     with _lock(tmux, window):
         ids, team, _ = _team(tmux, window)
         if not team or source != ids[0]:
             raise WorkmuxError("Run team reset from the managed team's original lead pane.")
-        launch = _resolve_launch(team.directory, profile, pi_args=pi_args)
+        launch = _resolve_launch(team.directory, profile)
+        worker_launches = tuple(replace(launch, pi_args=args) for args in worker_args)
         state, panes = _snapshot(tmux, window, team, ids=ids)
         if state is None or source not in panes or panes[source].dead != "0":
             raise WorkmuxError("Managed team state or original lead pane is missing.")
         if error := _owner_error(panes[source], team, require_remain=False):
             raise WorkmuxError(f"Original lead pane: {error}")
-        return _run_generation(tmux, window, ids, team, state, panes, launch)
+        return _run_generation(tmux, window, ids, team, state, panes, worker_launches)
 
 
 def _new_managed(tmux: Tmux, window: str, lead: str, team: _Managed,

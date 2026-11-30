@@ -452,14 +452,16 @@ They use the tmux session environment with the caller's `PATH` and working
 directory. They share files, not chat history. There is no automatic
 assignment or edit isolation.
 
-The required task name becomes the tab title and the default display name for
-a fresh lead Pi session. Put per-run Pi arguments after `--`, for example
+The required task name becomes the tab title and the default name of a fresh
+lead Pi session. In a plain team, the teammates start fresh sessions named
+`NAME-teammate1` and `NAME-teammate2`, where `NAME` is the task name. Put
+per-run Pi arguments after `--`, for example
 `workmux team new 'Review workspace startup' -- --name 'Startup review lead'`.
-That explicit Pi name overrides the default without changing the tab title.
-If you ask Pi to resume an existing session, for example with `--continue` or
-`--session`, Workmux does not set a default name. Pass `--name` (or `-n`) only
-if you want to rename it. `new` passes the arguments only to the lead and does
-not save them for later commands.
+That explicit Pi name overrides only the lead's session name. If you ask Pi to
+resume an existing lead session, for example with `--continue` or `--session`,
+Workmux does not set a default name for it. Pass `--name` (or `-n`) only if you
+want to rename it. `new` passes the arguments only to the lead and does not
+save them for later commands.
 
 `new` waits briefly for the interactive lead to register with the Workmux
 extension. A successful launch prints one JSON object to standard output:
@@ -545,9 +547,10 @@ writable paths reported by the launcher. `status --json` returns `null` until
 both workers register, then returns their Pi PID pair. Successful reset prints
 the new pair in the same format.
 
-The required phase name is the default display name for both fresh worker Pi
-sessions. As with `new`, an explicit Pi name overrides it, and a resumed
-session is not renamed by default. For example,
+The required phase name is the base for the fresh worker Pi session names:
+`NAME-teammate1` and `NAME-teammate2`. An explicit Pi name overrides those
+defaults for both workers, and a resumed session is not renamed by default.
+For example,
 `workmux team reset --profile design 'Design startup checks' -- --name 'Design review'`
 uses `Design review` for both workers. Profiles receive the Pi arguments as
 shell positional parameters. Use `"$@"` to forward them without splitting;

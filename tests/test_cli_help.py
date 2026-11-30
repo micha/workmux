@@ -55,7 +55,8 @@ class CliHelpTests(unittest.TestCase):
         help_text = self.help_text("team", "new")
         self.assert_mentions(help_text, "pane in a Workmux workspace", "pi on PATH", "Workmux Pi extension",
                              "startup", "stdout", '"window_id"', '"lead_pane_id"', '"lead_pid"',
-                             "null", "nonzero", "stderr", "tab stays open")
+                             "null", "nonzero", "stderr", "tab stays open",
+                             "NAME-teammate1", "NAME-teammate2")
 
     def test_team_status_help_distinguishes_lead_lookup_from_teammate_json(self):
         help_text = self.help_text("team", "status")
@@ -65,7 +66,8 @@ class CliHelpTests(unittest.TestCase):
     def test_team_reset_help_explains_scope_and_output(self):
         help_text = self.help_text("team", "reset")
         self.assert_mentions(help_text, "original lead pane", "Linux", "pidfd", "--profile", "phase name",
-                             "stop and replace both", "JSON", '"teammate 1"', '"teammate 2"', "no partial pair")
+                             "stop and replace both", "JSON", '"teammate 1"', '"teammate 2"', "no partial pair",
+                             "NAME-teammate1", "NAME-teammate2")
 
     def test_team_clear_help_distinguishes_clear_from_teardown(self):
         help_text = self.help_text("team", "clear")

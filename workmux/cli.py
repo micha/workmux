@@ -196,7 +196,8 @@ def parser() -> argparse.ArgumentParser:
         epilog=(
             "Put Workmux options before NAME and Pi arguments after --, e.g.:\n"
             "  workmux team new 'Review parser' -- --name 'Parser review lead'\n"
-            "An explicit Pi name or a resume option bypasses default naming.\n"
+            "An explicit Pi name or a resume option bypasses default naming for the\n"
+            "lead. Fresh plain teammate sessions use NAME-teammate1 and NAME-teammate2.\n"
             "Profile example in the current directory's .workmux/config.toml:\n"
             "  [team.profiles.lead]\n"
             "  command = 'exec pi \"$@\"'\n"
@@ -211,7 +212,7 @@ def parser() -> argparse.ArgumentParser:
         help="Run a trusted lead profile from .workmux/config.toml here and reserve two teammate panes",
     )
     new_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments, metavar="NAME [-- PI_ARG ...]",
-                          help="Nonempty task name: tab title and default fresh lead session name; Pi args go to lead only")
+                          help="Nonempty task name: tab title and default fresh Pi session name; Pi args go to lead only")
     reset_team = teams.add_parser(
         "reset", help="Start or replace both managed teammates from their lead pane",
         usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
@@ -234,6 +235,7 @@ def parser() -> argparse.ArgumentParser:
             "Use only trusted profiles: the shell command runs in the project directory\n"
             "saved by team new. Put --profile before the phase NAME and Pi args after --:\n"
             "  workmux team reset --profile design 'Design checks' -- --name 'Design review'\n"
+            "Fresh teammate sessions default to NAME-teammate1 and NAME-teammate2.\n"
             "Profiles must forward \"$@\" to pass Pi args. Explicit naming or resume\n"
             "options bypass default naming."
         ),
@@ -244,7 +246,7 @@ def parser() -> argparse.ArgumentParser:
     )
     reset_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments,
                             metavar="NAME [-- PI_ARG ...]",
-                            help="Nonempty phase name: default fresh teammate session name; Pi args go to both teammates")
+                            help="Nonempty phase name: base name for fresh teammate sessions; Pi args go to both teammates")
     launch_team = teams.add_parser(
         "launch", help="Run a built-in Pi launcher in the current terminal",
         description="Run a launcher in this terminal rather than targeting tmux. Omit --server and --socket.",

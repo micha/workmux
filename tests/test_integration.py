@@ -479,7 +479,7 @@ IFS= read -r input
         session, caller, _ = self.workspace()
         root = Path(self.temporary.name)
         executable = self.registering_team_pi()
-        name = 'Inspect lead argv'
+        name = 'Inspect all Pi argv'
         with patch.dict(os.environ, PATH=f'{executable.parent}{os.pathsep}{os.environ["PATH"]}'):
             create = self.team_cli(caller.id, 'new', name, asynchronous=True)
         try:
@@ -496,9 +496,10 @@ IFS= read -r input
         self.assertEqual(handle['lead_pane_id'], master.id)
         _, first, second = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window,
                                                     '@workmux-team'))['panes']
-        for pane, expected_args in ((master.id, ['--name', name]), (first, []), (second, [])):
+        for pane, session_name in zip((master.id, first, second), (name, f'{name}-teammate1', f'{name}-teammate2')):
             report = root / (pane + '.args')
-            self.assertEqual(json.loads(eventually(lambda: report.exists() and report.read_text())), expected_args)
+            self.assertEqual(json.loads(eventually(lambda: report.exists() and report.read_text())),
+                             ['--name', session_name])
         expected = '@workmux_team_expected_launch'
         registration = '@workmux_team_registration'
 
@@ -599,7 +600,8 @@ IFS= read -r input
             self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), 'Task title')
             self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
             ids = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window, '@workmux-team'))['panes']
-            for pane, expected_args in zip(ids, [pi_args, [], []]):
+            expected = [pi_args, ['--name', 'Task title-teammate1'], ['--name', 'Task title-teammate2']]
+            for pane, expected_args in zip(ids, expected):
                 report = root / (pane + '.args')
                 self.assertEqual(json.loads(eventually(lambda: report.exists() and report.read_text())), expected_args)
         finally:
@@ -915,8 +917,9 @@ signal.pause()
         worker_args = ['--', '--resume', '', '\n; "\' $ #{pane_id}']
         phase = "Design review ' $ ;"
         pair = json.loads(cli(master.id, 'reset', '--profile', 'design', phase, '--', *worker_args, path=cwd.parent))
-        for role, pid in pair.items():
-            self.assertEqual(read_report(role, 'design'), [pid, [*profile_args, '--name', phase, *worker_args], str(cwd)])
+        for index, role in enumerate(('teammate 1', 'teammate 2'), 1):
+            expected_args = [*profile_args, '--name', f'{phase}-teammate{index}', *worker_args]
+            self.assertEqual(read_report(role, 'design'), [pair[role], expected_args, str(cwd)])
         status = cli(master.id, 'status')
         self.assertEqual(status.count('profile "design"'), 2)
         self.assertEqual(status.count('writable: "notes/with space"'), 2)
@@ -968,7 +971,8 @@ signal.pause()
             token = self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch')
             return json.loads((root / f'{token}.launch').read_text())
 
-        self.assertEqual([launch_args(pane)[1] for pane in workers], [['design', '--name', 'Initial phase']] * 2)
+        self.assertEqual([launch_args(pane)[1] for pane in workers],
+                         [['design', '--name', f'Initial phase-teammate{index}'] for index in (1, 2)])
         self.tmux.run('swap-window', '-d', '-s', master.window, '-t', master.session + ':0')
         self.tmux.run('move-window', '-d', '-s', master.window, '-t', master.session + ':9')
         self.tmux.run('select-window', '-t', master.session + ':' + master.window)
@@ -1110,11 +1114,13 @@ signal.pause()
         reset = self.team_cli(master.id, 'reset', '--profile', 'slow', 'Slow phase', asynchronous=True)
         try:
             def launched():
-                for worker in workers:
+                for index, worker in enumerate(workers, 1):
                     launch = self.tmux.run('show-options', '-pqv', '-t', worker, '@workmux_team_expected_launch')
                     if not launch or not (root / f'{launch}.launch').exists():
                         return False
-                    if json.loads((root / f'{launch}.launch').read_text())[1] != ['slow', '--name', 'Slow phase']:
+                    if json.loads((root / f'{launch}.launch').read_text())[1] != [
+                        'slow', '--name', f'Slow phase-teammate{index}',
+                    ]:
                         return False
                 return True
 

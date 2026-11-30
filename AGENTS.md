@@ -131,8 +131,10 @@
   remain available for reset. Leave teardown to the caller's explicit native
   tmux action; `team clear` must not stop processes.
 - Require a nonempty task name for a new team (tab title and default fresh
-  lead Pi session name), and a nonempty phase name for a reset (default fresh
-  worker Pi session name; leave the tab title and lead unchanged). Pass new
+  lead Pi session name), and a nonempty phase name for a reset. Default
+  teammate Pi session names to `NAME-teammate1` and `NAME-teammate2` using
+  the task name for new plain teams and the phase name for reset. Leave the
+  tab title and lead unchanged on reset. Forward caller-supplied new
   arguments only to the lead and reset arguments only to both workers.
   Respect an explicit Pi name and do not inject a default when Pi arguments
   can reopen a session. Treat Pi's `--` as the end of its options.
