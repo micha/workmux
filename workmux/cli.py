@@ -14,8 +14,10 @@ from .plugins import HARNESSES
 
 
 def add_pane(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup) -> None:
-    parser.add_argument("--pane", default=os.environ.get("TMUX_PANE"),
-                        help="Source pane ID (defaults to TMUX_PANE inside a pane)").completer = completion.panes
+    parser.add_argument(
+        "--pane", default=os.environ.get("TMUX_PANE"),
+        help="Source pane ID (e.g. %%42) on the selected server; defaults to $TMUX_PANE",
+    ).completer = completion.panes
 
 
 class _TeamArguments(argparse.Action):
@@ -34,97 +36,207 @@ class _TeamArguments(argparse.Action):
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description="Workspace sidebar and sidebar-aware tiling for tmux.")
+    result = argparse.ArgumentParser(
+        description="Workspace sidebar and sidebar-aware tiling for tmux. A workspace is a managed tmux session; "
+                    "a tab is a tmux window. Stable IDs such as $3 (session), @12 (window), and %42 (pane) "
+                    "identify targets only on the same running server. Quote literal session IDs (e.g. '$3').",
+        epilog="Put --server or --socket before the command. If a command takes --pane and you select another "
+               "server, pass a pane ID from that server instead of inheriting $TMUX_PANE. "
+               "Run workmux COMMAND --help for details, or workmux team --help for the launch and handoff guide.",
+    )
     selector = result.add_mutually_exclusive_group()
     selector.add_argument(
-        "--server", help="tmux server name (default: current server inside tmux, else workmux)",
+        "--server", help="tmux server name (tmux -L); without a selector, use the current server inside tmux, "
+                         "otherwise the server named workmux",
     ).completer = completion.servers
-    selector.add_argument("--socket", help="Explicit tmux socket path").completer = completion.sockets
+    selector.add_argument("--socket", help="Explicit tmux socket path (tmux -S)").completer = completion.sockets
     commands = result.add_subparsers(dest="command", required=True)
 
-    shell_completion = commands.add_parser("completion", help="Print a shell completion script")
+    shell_completion = commands.add_parser(
+        "completion", help="Print a shell completion script",
+        description="Print an opt-in Bash completion script to stdout. Requires the optional workmux[completion] extra.",
+    )
     shell_completion.add_argument("shell", choices=("bash",))
 
-    for action, description in (("install", "List supported harnesses or install an agent plugin"),
-                                ("uninstall", "Remove an intact workmux agent plugin")):
-        plugin = commands.add_parser(action, help=description)
+    for action, summary, description in (
+        ("install", "List or install/update agent integrations",
+         "Without a harness, list integration paths and status without writing files. With a harness, install or "
+         "update the integration in its personal configuration directory. Refuses to overwrite edited or unowned "
+         "integrations and symlinks. Follow the printed reload or restart instructions."),
+        ("uninstall", "Remove an intact Workmux agent integration",
+         "Remove only the files or hook entries owned by the selected Workmux integration. Refuses to remove edited "
+         "integrations and symlinks. Follow the printed reload or restart instructions."),
+    ):
+        plugin = commands.add_parser(action, help=summary, description=description)
         plugin.add_argument("plugin", choices=HARNESSES, nargs="?" if action == "install" else None,
-                            help="Agent integration to manage (omit for install to list status)")
+                            help="Harness to manage" + (" (omit to list status)" if action == "install" else ""))
         plugin.add_argument(
-            "--agent-dir", help="Override the selected harness's personal configuration directory",
+            "--agent-dir", help="Override the harness's personal configuration directory",
         ).completer = completion.directories
 
     workspace = commands.add_parser("workspace", help="Create and list workspaces")
     actions = workspace.add_subparsers(dest="action", required=True)
-    new = actions.add_parser("new", help="Create a workspace with one tab and sidebar")
+    new = actions.add_parser(
+        "new", help="Create a workspace with one tab and sidebar",
+        usage="%(prog)s [-h] [--dir DIR] [--attach] (--interactive | NAME)",
+        description="Create a managed tmux session and print its session ID. Named creation requires an existing "
+                    "directory and does not switch or attach a client unless --attach is used.",
+    )
     creation = new.add_mutually_exclusive_group(required=True)
-    creation.add_argument("name", nargs="?", help="Workspace name")
+    creation.add_argument("name", nargs="?", metavar="NAME", help="Workspace name")
     creation.add_argument("--interactive", action="store_true",
-                          help="Prompt for a directory (and a name if needed), then open or create the workspace")
+                          help="Prompt to open or create a workspace; can create its directory and switch "
+                               "the attached client when run inside tmux")
     new.add_argument(
-        "--dir", default=".", help="Workspace directory (prompt default in interactive mode)",
+        "--dir", default=".", help="Workspace directory (default: current directory; prompt default in interactive mode)",
     ).completer = completion.directories
     new.add_argument("--attach", action="store_true", help="Attach after creating the workspace (outside tmux only)")
-    listing = actions.add_parser("list", help="List managed workspaces in sidebar order")
-    listing.add_argument("--json", action="store_true")
-    select = actions.add_parser("select", help="Select a workspace for an attached client")
+    listing = actions.add_parser(
+        "list", help="List managed workspaces in sidebar order",
+        description="List workspaces on the selected server in sidebar order, one tab-separated session ID, "
+                    "display label, and directory per line. Use IDs with workspace select or attach.",
+    )
+    listing.add_argument("--json", action="store_true",
+                         help="Print an array of objects with id, name, label, directory, and checkout_max_depth")
+    select = actions.add_parser(
+        "select", help="Select a workspace for an attached client",
+        usage="%(prog)s [-h] [--client CLIENT] [--pane PANE] (--index INDEX | TARGET)",
+        description="Switch an attached client between managed workspaces on the selected server. "
+                    "Find stable session IDs with workmux workspace list.",
+    )
     selection = select.add_mutually_exclusive_group(required=True)
     selection.add_argument(
-        "target", nargs="?", help="Workspace ID, session name, or display label",
+        "target", nargs="?", metavar="TARGET", help="Workspace ID, session name, or display label",
     ).completer = completion.workspaces
     selection.add_argument(
         "--index", type=int, help="1-based workspace index shown in the sidebar",
     ).completer = completion.workspace_indexes
-    select.add_argument("--client").completer = completion.clients
+    select.add_argument(
+        "--client", help="Attached client to switch; if omitted, the source workspace must have exactly one",
+    ).completer = completion.clients
     add_pane(select)
 
-    attach = commands.add_parser("attach", help="Attach to an existing workspace from outside tmux")
-    attach.add_argument("target", nargs="?").completer = completion.workspaces
+    attach = commands.add_parser(
+        "attach", help="Attach to an existing workspace from outside tmux",
+        description="Attach from a terminal outside tmux. Inside tmux, use workmux workspace select instead.",
+    )
+    attach.add_argument(
+        "target", nargs="?", help="Session ID, session name, or display label (default: first in workmux workspace list)",
+    ).completer = completion.workspaces
 
     tab = commands.add_parser("tab", help="Create a tab with a sidebar")
     tabs = tab.add_subparsers(dest="action", required=True)
-    new_tab = tabs.add_parser("new")
-    new_tab.add_argument("name", nargs="?", default="terminal")
+    new_tab = tabs.add_parser(
+        "new", help="Create and select a tab with a sidebar",
+        description="Open and select a new tab in the source pane's workspace and its saved directory. "
+                    "Print the new content pane ID.",
+    )
+    new_tab.add_argument("name", nargs="?", default="terminal", help="Tab title (default: terminal)")
     add_pane(new_tab)
 
     team = commands.add_parser(
         "team", help="Launch and manage a three-pane Pi team",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Launching a team for a task?\n"
-            "  1. Prepare a brief: objective, constraints, and what counts as done.\n"
-            "     Run workmux team new NAME with a short, descriptive task name.\n"
-            "  2. Save window_id. Send the brief to lead_pid using your configured\n"
-            "     messaging tool and ask for acknowledgment. Pi registration isn't\n"
-            "     confirmation of message delivery.\n"
-            "  3. On timeout, inspect workmux team status --window ID. Don't\n"
-            "     automatically launch a duplicate or close the tab.\n"
-            "  4. After work and review are done, verify the saved window ID. Team\n"
-            "     status only shows assigned roles. On that same server, list panes\n"
-            "     with tmux list-panes -t ID and inspect what's running in the tab\n"
-            "     before using tmux kill-window -t ID. Leave it open if there's unrelated\n"
-            "     work, it's still needed for review, or you're unsure."
+            "Launch and hand off a task:\n"
+            "  1. In a Workmux workspace pane with the Workmux Pi extension installed,\n"
+            "     prepare a brief (objective, constraints, done criteria) and run:\n"
+            "       workmux team new 'Review parser'\n"
+            "     Save the JSON handle (set WINDOW_ID to its window_id, e.g. @42) and\n"
+            "     save the launching server's socket path as SOCKET. From that pane:\n"
+            "       SOCKET=$(tmux display-message -p '#{socket_path}')\n"
+            "  2. Workmux does not send the brief. Use your messaging tool (e.g. Peloton\n"
+            "     peer_send) with the numeric lead_pid, or open lead_pane_id in the\n"
+            "     team tab and give the brief directly. Ask for an acknowledgment;\n"
+            "     registration is not delivery.\n"
+            "  3. If registration or delivery times out, don't guess a PID, launch a\n"
+            "     duplicate, or close the tab. Inspect the team with text status:\n"
+            "       workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
+            "\n"
+            "Manual cleanup (only after work and review are done):\n"
+            "  Window IDs are local to one running server. Recheck the team and tab\n"
+            "  on the saved SOCKET, not the default server:\n"
+            "    workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
+            "    tmux -S \"$SOCKET\" list-panes -t \"$WINDOW_ID\"\n"
+            "    tmux -S \"$SOCKET\" list-windows -a -F '#{session_name} #{window_id}'\n"
+            "  Confirm the team and lead_pane_id match the handle. Status only shows\n"
+            "  assigned roles: inspect what's running in every pane. Check whether\n"
+            "  the same window ID appears in multiple sessions (a linked window).\n"
+            "  Only if authorized to close the whole window in all linked sessions:\n"
+            "    tmux -S \"$SOCKET\" kill-window -t \"$WINDOW_ID\"\n"
+            "  Leave it open if there is unrelated work or you are unsure.\n"
+            "  team clear forgets assignments; it does not close or stop anything.\n"
+            "  In a plain team, Pi panes exit independently; a sidebar-only tab closes."
         ),
     )
     teams = team.add_subparsers(dest="action", required=True)
     new_team = teams.add_parser(
         "new", help="Start a team in a background tab after the calling tab",
         usage="%(prog)s [-h] [--profile PROFILE] NAME [-- PI_ARG ...]",
-        description="Start a plain team, or select a trusted project profile to run in the lead pane "
-                    "and reserve two teammate panes. Wait briefly for lead Pi registration and print a JSON handle. "
-                    "A registration failure returns nonzero and a handle with a null lead_pid.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Run from a pane in a Workmux workspace on its current server; omit\n"
+            "--server and --socket. Start a background tab after the calling tab\n"
+            "without changing its focus or layout. Plain teams start lead and both\n"
+            "teammates immediately (pi on PATH). They share files, not chat history.\n"
+            "PID registration requires the Workmux Pi extension and tmux on PATH\n"
+            "at interactive Pi startup. Use workmux install to check plugin status;\n"
+            "workmux install pi writes to Pi's personal config (if authorized).\n"
+            "\n"
+            "On success, stdout contains one JSON object, for example:\n"
+            '  {"window_id":"@42","lead_pane_id":"%76","lead_pid":174}\n'
+            "The lead_pid is a Pi process ID, not a pane ID or a delivery receipt.\n"
+            "Success does not require the teammates to have registered yet.\n"
+            "If registration fails after setup, the tab stays open; stdout contains\n"
+            "the handle with lead_pid null, stderr has a diagnostic, and exit is\n"
+            "nonzero. Earlier errors may produce no handle. Save any handle and use\n"
+            "text status to inspect the existing tab before retrying.\n"
+            "See workmux team --help for handoff and cleanup."
+        ),
+        epilog=(
+            "Put Workmux options before NAME and Pi arguments after --, e.g.:\n"
+            "  workmux team new 'Review parser' -- --name 'Parser review lead'\n"
+            "An explicit Pi name or a resume option bypasses default naming.\n"
+            "Profile example in the current directory's .workmux/config.toml:\n"
+            "  [team.profiles.lead]\n"
+            "  command = 'exec pi \"$@\"'\n"
+            "A profile runs trusted shell code in the saved directory; forward \"$@\"\n"
+            "to pass Pi args. This mode requires Linux with /proc and pidfd support.\n"
+            "  workmux team new --profile lead 'Review parser'\n"
+            "From the lead, use team reset to start the reserved teammates."
+        ),
     )
     new_team.add_argument(
         "--profile", metavar="PROFILE",
-        help="Run a lead profile from .workmux/config.toml in the current directory and reserve teammate panes",
+        help="Run a trusted lead profile from .workmux/config.toml here and reserve two teammate panes",
     )
     new_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments, metavar="NAME [-- PI_ARG ...]",
-                          help="Tab title and default fresh lead session name; Pi args go to the lead only")
+                          help="Nonempty task name: tab title and default fresh lead session name; Pi args go to lead only")
     reset_team = teams.add_parser(
         "reset", help="Start or replace both managed teammates from their lead pane",
         usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
-        description="Start or replace teammates in place. A project profile runs its shell command in the saved "
-                    "project directory, so use profiles only in projects you trust.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Run from the original lead pane of a team created with team new --profile\n"
+            "on its current server; omit --server and --socket. Requires Linux with\n"
+            "/proc and pidfd support. The first reset starts both reserved teammates;\n"
+            "later resets stop and replace both. The lead and tab title stay unchanged.\n"
+            "Workers need the Workmux Pi extension and tmux on PATH at Pi startup.\n"
+            "\n"
+            "On success, stdout contains the new registered teammate PID pair as JSON:\n"
+            '  {"teammate 1":172,"teammate 2":173}\n'
+            "Failure is nonzero with a diagnostic on stderr and no partial pair. It\n"
+            "can occur after workers have been stopped or replaced. Inspect worker\n"
+            "panes and fix the cause before retrying; missing or repurposed panes\n"
+            "are not replaced. Use team status to inspect the current assignments."
+        ),
+        epilog=(
+            "Use only trusted profiles: the shell command runs in the project directory\n"
+            "saved by team new. Put --profile before the phase NAME and Pi args after --:\n"
+            "  workmux team reset --profile design 'Design checks' -- --name 'Design review'\n"
+            "Profiles must forward \"$@\" to pass Pi args. Explicit naming or resume\n"
+            "options bypass default naming."
+        ),
     )
     reset_team.add_argument(
         "--profile", required=True, metavar="PROFILE",
@@ -132,10 +244,28 @@ def parser() -> argparse.ArgumentParser:
     )
     reset_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments,
                             metavar="NAME [-- PI_ARG ...]",
-                            help="Default fresh teammate session name; Pi args go to both teammates")
-    launch_team = teams.add_parser("launch", help="Run a built-in Pi launcher in the current pane")
+                            help="Nonempty phase name: default fresh teammate session name; Pi args go to both teammates")
+    launch_team = teams.add_parser(
+        "launch", help="Run a built-in Pi launcher in the current terminal",
+        description="Run a launcher in this terminal rather than targeting tmux. Omit --server and --socket.",
+    )
     launchers = launch_team.add_subparsers(dest="backend", required=True)
-    bwrap = launchers.add_parser("bwrap", help="Launch Pi with Bubblewrap filesystem write guardrails on Linux")
+    bwrap = launchers.add_parser(
+        "bwrap", help="Launch Pi with Bubblewrap filesystem write guardrails on Linux",
+        usage="%(prog)s [-h] [--read-only PATH] [--read-write PATH] [-- PI_ARG ...]",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Run Pi here with the current directory as a read-only project by default.\n"
+            "Requires pi and Bubblewrap 0.11+ on PATH and working Linux user namespaces.\n"
+            "This is a filesystem guardrail, not security isolation: it retains network\n"
+            "access and can retain tmux and messaging access. There is no unrestricted\n"
+            "fallback. Omit --server and --socket."
+        ),
+        epilog=(
+            "Example (notes/ must already exist):\n"
+            "  workmux team launch bwrap --read-write=notes/ -- --name 'Design review'"
+        ),
+    )
     bwrap.add_argument("--read-only", action="append", default=[], metavar="PATH",
                        help="Expose an existing host path read-only (repeatable)").completer = completion.directories
     bwrap.add_argument("--read-write", action="append", default=[], metavar="PATH",
@@ -144,57 +274,123 @@ def parser() -> argparse.ArgumentParser:
                        help="Arguments to pass to interactive Pi after --")
     team_status = teams.add_parser(
         "status", help="Show team roles and registered Pi PIDs",
-        description="Show the registered lead PID and, when both teammates register, the teammate PID pair. "
-                    "PID discovery requires the Workmux Pi extension.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Read-only. Text shows assigned roles and pane IDs, including the lead's\n"
+            "Pi PID when registered. It does not list unassigned panes. PID discovery\n"
+            "requires the Workmux Pi extension at startup. An invalid, missing, or\n"
+            "non-team target is an error (nonzero, not JSON null)."
+        ),
+        epilog=(
+            "On the same server, query from outside the team with:\n"
+            "  workmux team status --window @42\n"
+            "--json prints only the complete live registered teammate pair, e.g.:\n"
+            '  {"teammate 1":172,"teammate 2":173}\n'
+            "JSON null means there is no such pair, not that no workers run."
+        ),
     )
-    team_status.add_argument("--json", action="store_true", help="Print a complete teammate Pi PID pair or null")
+    team_status.add_argument(
+        "--json", action="store_true",
+        help="Print only the teammate PID pair or null; no lead PID",
+    )
     team_target = team_status.add_mutually_exclusive_group()
     add_pane(team_target)
-    team_target.add_argument("--window", metavar="ID", help="Stable tmux window ID (for example, @12)")
-    add_pane(teams.add_parser("refresh", help="Publish tmux format variables for an existing team"))
-    add_pane(teams.add_parser("clear", help="Forget a team without closing any pane"))
+    team_target.add_argument("--window", metavar="ID", help="Stable window ID on this server (e.g. @12); no pane needed")
+    add_pane(teams.add_parser(
+        "refresh", help="Republish tmux format variables for an existing team",
+        description="Republish role labels for the source pane's team window. Does not restart or re-register Pi.",
+    ))
+    add_pane(teams.add_parser(
+        "clear", help="Forget a team without stopping it",
+        description="Remove team assignments and management metadata for the source pane's window. "
+                    "This does not close any pane or stop any process, and the team can no longer be queried or reset. "
+                    "For manual teardown, see workmux team --help.",
+    ))
 
-    split = commands.add_parser("split", help="Split content without splitting the sidebar")
-    split.add_argument("direction", choices=("right", "down"))
+    split = commands.add_parser(
+        "split", help="Split content without splitting the sidebar",
+        description="Split a content pane in a Workmux workspace. If the source is the sidebar, split content instead. "
+                    "Print the new pane ID.",
+    )
+    split.add_argument("direction", choices=("right", "down"), help="Where to place the new pane")
     add_pane(split)
 
-    layout = commands.add_parser("layout", help="Retile content while keeping the sidebar on the left")
-    layout.add_argument("preset", choices=(*LAYOUTS, "next", "previous", "balance"))
+    layout = commands.add_parser(
+        "layout", help="Retile content while keeping the sidebar on the left",
+        description="Arrange the source pane's window while preserving running content. "
+                    "Requires a Workmux workspace with one sidebar in the window.",
+    )
+    layout.add_argument("preset", choices=(*LAYOUTS, "next", "previous", "balance"),
+                        help="Choose a preset, cycle presets with next/previous, or resize content with balance")
     add_pane(layout)
 
     sidebar = commands.add_parser("sidebar", help="Run, focus, or reload sidebars")
     sidebars = sidebar.add_subparsers(dest="action", required=True)
-    for action in ("run", "toggle-focus"):
-        add_pane(sidebars.add_parser(action))
-    sidebars.add_parser("reload", help="Restart all owned sidebar panes on the selected tmux server")
+    add_pane(sidebars.add_parser(
+        "run", help="Internal sidebar process", description="Run the sidebar UI in an owned pane (internal).",
+    ))
+    add_pane(sidebars.add_parser(
+        "toggle-focus", help="Switch focus between sidebar and content",
+        description="Switch between the sidebar and the most recent available content pane in the source pane's window.",
+    ))
+    sidebars.add_parser(
+        "reload", help="Restart all owned sidebar panes on the selected tmux server",
+        description="Restart owned sidebar panes in place on the selected server, preserving pane IDs, layout, focus, "
+                    "and running content. Does not recreate missing sidebars, reload tmux configuration, or reload Pi.",
+    )
 
     pi = commands.add_parser("pi", help="Manage registered interactive Pi instances")
     pi_actions = pi.add_subparsers(dest="action", required=True)
-    reload_pi = pi_actions.add_parser("reload", help="Request /reload in ready Pi panes on the selected tmux server")
+    reload_pi = pi_actions.add_parser(
+        "reload", help="Request /reload in ready Pi panes on the selected tmux server",
+        description="Request /reload server-wide on the selected tmux server, including non-Workmux sessions. "
+                    "There is no pane selector. Targets interactive foreground Pi with the Workmux Pi extension loaded; "
+                    "busy panes, drafts, and blocking prompts are skipped. Load a newly installed extension with "
+                    "a manual /reload in Pi first.",
+        epilog="A per-pane table goes to stdout by default. Exit 0 does not mean all panes reloaded: "
+               "Applied means Pi acknowledged reload; No response means it was not confirmed.",
+    )
     reload_pi.add_argument(
-        "--popup", metavar="CLIENT", help="Show the completed results in a tmux popup using less",
+        "--popup", metavar="CLIENT", help="Show the same results in an attached client's popup (requires less "
+                                         "with --mouse); changes output only, not which panes are reloaded",
     ).completer = completion.clients
 
     agent = commands.add_parser("agent", help="Report an agent's state for sidebar tab indicators")
     agents = agent.add_subparsers(dest="action", required=True)
-    state = agents.add_parser("state", help="Set or clear the agent state of a content pane")
+    state = agents.add_parser(
+        "state", help="Set or clear the agent state of a content pane",
+        description="Report activity metadata for the source content pane. Does not control the agent process. "
+                    "idle clears the report; finished is not a claim of success.",
+    )
     state.add_argument("state", choices=AGENT_STATES)
     state.add_argument("--pid", type=int, help="Agent process ID; ignore stale reports after it exits")
     state.add_argument(
-        "--root", action="append", help="Absolute harness root directory for checkout grouping; repeat for multiple roots",
+        "--root", action="append", help="Absolute harness root directory metadata (repeatable; does not affect "
+                                       "sidebar placement)",
     ).completer = completion.directories
     add_pane(state)
-    hook = agents.add_parser("hook", help="Internal best-effort Codex/Claude command hook")
+    hook = agents.add_parser(
+        "hook", help="Internal best-effort Codex/Claude command hook",
+        description="Internal hook run by the installed Codex/Claude integration, not a manual reporting command.",
+    )
     hook.add_argument("harness", choices=("codex", "claude"))
     hook.add_argument("--pid", required=True, type=int, help="Harness process ID supplied by its hook shell")
 
-    enable = commands.add_parser("enable", help="Enable or reconcile workmux in an existing tmux session")
+    enable = commands.add_parser(
+        "enable", help="Enable or reconcile Workmux in an existing tmux session",
+        description="Enable the source pane's session: add missing sidebars and runtime focus hooks. "
+                    "Adapt supported live bindings in server memory; other sessions retain native behavior. "
+                    "Does not write or reload tmux configuration files. Re-run after config or plugin changes.",
+    )
     enable.add_argument(
         "--client", help="Invoking client; validates the source session when supplied",
     ).completer = completion.clients
     add_pane(enable)
-    dispatch = commands.add_parser("dispatch", help="Internal dispatcher for adapted keybindings")
-    dispatch.add_argument("--binding", required=True)
+    dispatch = commands.add_parser(
+        "dispatch", help="Internal dispatcher for adapted keybindings",
+        description="Internal entry point for adapted tmux keybindings, not a manual layout or navigation command.",
+    )
+    dispatch.add_argument("--binding", required=True, help="Binding identity supplied by the Workmux wrapper")
     add_pane(dispatch)
     return result
 
