@@ -1924,10 +1924,18 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         eventually(lambda: len(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}").splitlines()) == 2)
         window = self.tmux.run("list-windows", "-t", session, "-f", "#{==:#{window_name},user tab}",
                                "-F", "#{window_id}")
-        eventually(lambda: len(self.tmux.panes(window)) == 2)
-        content = next(item for item in self.tmux.panes(window) if not item.sidebar)
-        self.assertEqual(content.directory, self.temporary.name)
-        self.assertEqual(self.tmux.run("display-message", "-p", "-t", content.id, "#{pane_current_command}"), "sleep")
+        self.assertTrue(window, "the new window did not retain the requested name")
+
+        def content_started():
+            panes = self.tmux.panes(window)
+            if len(panes) != 2 or sum(item.sidebar for item in panes) != 1:
+                return False
+            content = next(item for item in panes if not item.sidebar)
+            # Pane creation can precede the child's directory change and command startup.
+            return (content.directory == self.temporary.name
+                    and self.tmux.run("display-message", "-p", "-t", content.id, "#{pane_current_command}") == "sleep")
+
+        eventually(content_started, "the new window did not get a sidebar and start sleep in the requested directory")
         self.assertTrue(self.tmux.pane(pane).active)
         self.assertEqual(self.tmux.pane(session + ":").window, self.tmux.pane(pane).window)
 

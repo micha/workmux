@@ -187,11 +187,12 @@ assert Path("/proc", pid.strip(), "stat").is_file()
 Path(project, "complete").write_text(json.dumps(os.getpid()))
 '''
                 fake_pi.write_text(script)
-                env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(runtime),
+                # The standalone pane must not inherit the caller's tmux or managed-team identity.
+                env = {key: value for key, value in os.environ.items()
+                       if key not in ("TMUX", "TMUX_PANE") and not key.startswith("WORKMUX_TEAM_")}
+                env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime),
                            SHELL=shutil.which("sh") or os.environ.get("SHELL", "/bin/sh"),
                            PI_CODING_AGENT_DIR=str(agent), PATH=str(tools) + os.pathsep + os.environ["PATH"])
-                env.pop("TMUX", None)
-                env.pop("TMUX_PANE", None)
                 with patch.dict(os.environ, env, clear=True):
                     pane = tmux.run("new-session", "-dP", "-F", "#{pane_id}", "-s", "test", "-c", str(project),
                                     sys.executable, "-c", "import time; time.sleep(30)")
