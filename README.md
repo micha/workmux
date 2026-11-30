@@ -467,12 +467,13 @@ current registration. Plain teams start without waiting for registration. These
 are Pi process IDs, not tmux pane IDs, and registration does not guarantee that
 a separate messaging extension is ready.
 
-Give the task to the lead. The guidance asks the lead to delegate through the
-liaison, the teammates to work as equals and cross-check each other's work, and
-the liaison to send one agreed result or request a decision from the lead. For
-agents to message one another, also configure a separate `peer_send` provider
-such as Peloton. Workmux supplies the guidance, not message delivery, and does
-not enforce the communication route.
+Give the task to the lead. The guidance asks the lead to delegate all task
+work, including validation, through the liaison. The teammates work as equals,
+cross-check each other's work, and send one agreed result through the liaison
+for the lead to report back to you. If the teammates need a decision, they ask
+the lead through the liaison. For agents to message one another, also configure
+a separate `peer_send` provider such as Peloton. Workmux supplies the guidance,
+not message delivery, and does not enforce the communication route.
 
 To create a team and contact its lead programmatically, run
 `workmux team new --wait-for-pid` (also works with `--profile`). It requires
