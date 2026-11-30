@@ -1,4 +1,5 @@
 import io
+import json
 import os
 from pathlib import Path
 import shlex
@@ -11,6 +12,7 @@ from workmux.cli import attach, main, resolve_workspace
 from workmux.core import (Pane, Tmux, WorkmuxError, Workspace, sidebar_width, tmux_argument,
                           validate_directory, validate_label)
 from workmux.sidebar import visible_offset
+from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args
 
 
 class InputTests(unittest.TestCase):
@@ -209,6 +211,28 @@ class InputTests(unittest.TestCase):
                 self.assertEqual(main(["--server", "chosen", "enable"]), 0)
                 tmux.assert_called_once_with(server="chosen", socket=None)
 
+    def test_team_default_pi_name_respects_explicit_names_and_existing_sessions(self):
+        for args in (("--name", "explicit name"), ("-n", "explicit name"),
+                     ("--continue",), ("-c",), ("--resume",), ("-r",),
+                     ("--session", "existing-session.jsonl"), ("--session-id", "existing-id"),
+                     ("--session-id", "existing-id", "--session-id"), ("--resume", "-n", "explicit rename"),
+                     ("--append-system-prompt", "--agent-dir", "/tmp/agent", "--model", "--resume"),
+                     ("--append-system-prompt", "--", "--agent-dir", "--resume")):
+            with self.subTest(args=args):
+                self.assertEqual(_named_pi_args("Task name", args), args)
+
+    def test_team_default_pi_name_does_not_mistake_values_or_messages_for_options(self):
+        name = "Review paths with spaces; $'{}"
+        for args in ((), ("--append-system-prompt", "--resume"), ("--system-prompt", "-n"),
+                     ("--", "--session", "prompt"), ("--fork", "original-session.jsonl"),
+                     ("--fork", "original-session.jsonl", "--session-id", "new-copy"),
+                     ("--session-id", "new-copy", "--fork", "original-session.jsonl", "--fork")):
+            with self.subTest(args=args):
+                self.assertEqual(_named_pi_args(name, args), ("--name", name, *args))
+        for name in ("--", "--agent-dir", "--offline"):
+            with self.subTest(name=name):
+                self.assertEqual(_named_pi_args(name, ()), ("--name", " " + name))
+
     def test_team_reset_uses_calling_pane_and_its_socket(self):
         socket = "/tmp/socket,with,commas"
         pair = '{"teammate 1": 172, "teammate 2": 173}'
@@ -217,10 +241,12 @@ class InputTests(unittest.TestCase):
                 patch("sys.stdout", new_callable=io.StringIO) as stdout:
             tmux.return_value.run.return_value = "1234"
             pi_args = ("--profile", "Pi value;", "", "--", "last")
-            self.assertEqual(main(["--socket", socket, "team", "reset", "--profile", "phase ; two", "--", *pi_args]), 0)
+            self.assertEqual(main(["--socket", socket, "team", "reset", "--profile", "phase ; two",
+                                   "Design startup checks", "--", *pi_args]), 0)
             tmux.assert_called_once_with(socket=socket, start_server=False)
             tmux.return_value.run.assert_called_once_with("display-message", "-p", "-t", "%3", "#{pid}")
-            reset.assert_called_once_with(tmux.return_value, "%3", "phase ; two", pi_args=pi_args)
+            reset.assert_called_once_with(tmux.return_value, "%3", "phase ; two", "Design startup checks",
+                                          pi_args=pi_args)
             self.assertEqual(stdout.getvalue(), pair + "\n")
 
     def test_team_reset_rejects_other_servers_and_missing_pane_context(self):
@@ -232,7 +258,7 @@ class InputTests(unittest.TestCase):
                            (environment, ["--socket", "/tmp/other"])):
             with self.subTest(env=env, flags=flags), patch.dict(os.environ, env, clear=True), \
                     patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                self.assertEqual(main([*flags, "team", "reset", "--profile", "implementation"]), 1)
+                self.assertEqual(main([*flags, "team", "reset", "--profile", "implementation", "Build checks"]), 1)
                 self.assertIn("lead pane", stderr.getvalue())
                 tmux.assert_not_called()
 
@@ -241,7 +267,7 @@ class InputTests(unittest.TestCase):
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.reset_team") as reset, \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
             tmux.return_value.run.return_value = "5678"
-            self.assertEqual(main(["team", "reset", "--profile", "implementation"]), 1)
+            self.assertEqual(main(["team", "reset", "--profile", "implementation", "Build checks"]), 1)
             self.assertIn("server for the lead pane has changed", stderr.getvalue())
             reset.assert_not_called()
 
@@ -249,42 +275,80 @@ class InputTests(unittest.TestCase):
         with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team") as new, \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            self.assertEqual(main(["--server", "other", "team", "new"]), 1)
+            self.assertEqual(main(["--server", "other", "team", "new", "Review workspace startup"]), 1)
             self.assertIn("Omit --server and --socket", stderr.getvalue())
             tmux.assert_not_called()
             tmux.return_value.run.return_value = "5678"
-            self.assertEqual(main(["team", "new"]), 1)
+            self.assertEqual(main(["team", "new", "Review workspace startup"]), 1)
             self.assertIn("server for a workmux pane has changed", stderr.getvalue())
             new.assert_not_called()
 
-    def test_team_new_and_reset_require_separator_before_positional_arguments(self):
+    def test_team_new_and_reset_require_nonempty_names_and_separated_pi_arguments(self):
         for options in (["new"], ["reset", "--profile", "phase"]):
-            with self.subTest(options=options), patch("workmux.cli.Tmux") as tmux, \
-                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                with self.assertRaises(SystemExit) as error:
-                    main(["team", *options, "review"])
-                self.assertEqual(error.exception.code, 2)
-                self.assertIn("unrecognized arguments: review (put Pi arguments after --)", stderr.getvalue())
-                tmux.assert_not_called()
+            for trailing, diagnostic in (([], "nonempty"), ([""], "nonempty"), ([" \t"], "nonempty"),
+                                         (["Work name", "prompt"], "put Pi arguments after --"),
+                                         (["Work name", "--profile", "other"], "put Pi arguments after --")):
+                with self.subTest(options=options, trailing=trailing), patch("workmux.cli.Tmux") as tmux, \
+                        patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as error:
+                        main(["team", *options, *trailing])
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn(diagnostic, stderr.getvalue())
+                    tmux.assert_not_called()
 
     def test_team_new_rejects_removed_options(self):
-        for options in (["--launcher", "value"], ["--wait-for-master"]):
-            with self.subTest(options=options), patch("workmux.cli.Tmux") as tmux, \
-                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                with self.assertRaises(SystemExit) as error:
-                    main(["team", "new", "--profile", "lead", *options])
-                self.assertEqual(error.exception.code, 2)
-                self.assertIn(f"unrecognized arguments: {options[0]}", stderr.getvalue())
-                tmux.assert_not_called()
+        for options in (["--launcher", "value"], ["--wait-for-master"], ["--wait-for-pid"], ["--select"], ["--json"]):
+            for trailing in ((*options, "Task name"), ("Task name", *options)):
+                with self.subTest(trailing=trailing), patch("workmux.cli.Tmux") as tmux, \
+                        patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as error:
+                        main(["team", "new", "--profile", "lead", *trailing])
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn("unrecognized arguments:", stderr.getvalue())
+                    tmux.assert_not_called()
 
-    def test_team_new_passes_the_lead_profile_and_pi_arguments(self):
+    def test_team_new_returns_a_json_handle_and_passes_lead_arguments(self):
         with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
-                patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team", return_value=None) as new:
+                patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team", return_value=TeamStart("@42", "%9", 174)) as new, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
             tmux.return_value.run.return_value = "1234"
-            pi_args = ("--name=initial design", "--help")
-            self.assertEqual(main(["team", "new", "--profile", "lead", "--wait-for-pid", "--", *pi_args]), 0)
-            new.assert_called_once_with(tmux.return_value, "%3", profile="lead", wait_for_pid=True,
-                                        pi_args=pi_args)
+            pi_args = ("--name", "Initial design; $'{}", "--", "literal prompt", "")
+            self.assertEqual(main(["team", "new", "--profile", "lead", "Initial design", "--", *pi_args]), 0)
+            new.assert_called_once_with(tmux.return_value, "%3", "Initial design", profile="lead", pi_args=pi_args)
+            self.assertEqual(json.loads(stdout.getvalue()), {"window_id": "@42", "lead_pane_id": "%9", "lead_pid": 174})
+            self.assertEqual(len(stdout.getvalue().splitlines()), 1)
+            self.assertEqual(stderr.getvalue(), "")
+
+    def test_team_new_returns_a_null_pid_handle_only_after_setup(self):
+        handle = TeamStart("@42", "%9")
+        for startup_error, expected_handle in (
+            (TeamRegistrationError(handle, "registration wait expired"),
+             {"window_id": "@42", "lead_pane_id": "%9", "lead_pid": None}),
+            (WorkmuxError("setup did not complete"), None),
+        ):
+            with self.subTest(startup_error=startup_error), \
+                    patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
+                    patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team", side_effect=startup_error), \
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                tmux.return_value.run.return_value = "1234"
+                self.assertEqual(main(["team", "new", "Initial design"]), 1)
+                if expected_handle is None:
+                    self.assertEqual(stdout.getvalue(), "")
+                else:
+                    self.assertEqual(json.loads(stdout.getvalue()), expected_handle)
+                    self.assertEqual(len(stdout.getvalue().splitlines()), 1)
+                self.assertIn(str(startup_error), stderr.getvalue())
+
+    def test_team_status_passes_a_window_id_without_a_source_pane(self):
+        with patch.dict(os.environ, {}, clear=True), patch("workmux.cli.Tmux") as tmux, \
+                patch("workmux.teams.team_status", return_value="null") as status, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--socket", "/tmp/test-socket", "team", "status", "--window", "@42", "--json"]), 0)
+            tmux.assert_called_once_with(server="workmux", socket="/tmp/test-socket")
+            status.assert_called_once_with(tmux.return_value, None, window="@42", as_json=True)
+            self.assertEqual(stdout.getvalue(), "null\n")
 
     def test_team_launch_bwrap_passes_literal_pi_arguments_without_selecting_a_server(self):
         with patch("workmux.cli.Tmux") as tmux, patch("workmux.team_launch.launch_bwrap") as launch:

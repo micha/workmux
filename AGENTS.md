@@ -124,24 +124,39 @@
   neither report state nor emit escapes in non-interactive/RPC modes.
 - Pi reload is opt-in and fixed to `/reload`. Recheck readiness in Pi, discard
   expired requests, and require a matching runtime acknowledgment for `Applied`.
-- Create team tabs without modifying the caller's panes or layout. Let tmux
-  handle insertion and renumbering; select the team only after setup. On failure,
-  roll back the new tab only if its remaining panes are still owned. Plain team
-  panes close on exit; managed worker panes must remain available for reset.
+- Insert team tabs after the caller without switching tabs or modifying the
+  caller's focus, panes, or layout. Let tmux handle insertion and renumbering.
+  On setup failure, roll back the new tab only if its remaining panes are
+  still owned. Plain team panes close on exit; managed worker panes must
+  remain available for reset. Leave teardown to the caller's explicit native
+  tmux action; `team clear` must not stop processes.
+- Require a nonempty task name for a new team (tab title and default fresh
+  lead Pi session name), and a nonempty phase name for a reset (default fresh
+  worker Pi session name; leave the tab title and lead unchanged). Pass new
+  arguments only to the lead and reset arguments only to both workers.
+  Respect an explicit Pi name and do not inject a default when Pi arguments
+  can reopen a session. Treat Pi's `--` as the end of its options.
 - An explicit project profile runs trusted `.workmux/config.toml` shell code
   in the saved project directory. Profile creation launches only the lead;
   the first reset starts the reserved workers. Do not read project profiles
   for ordinary status or plain team creation. Resolve a new profile before
-  stopping any workers; launch errors must leave panes retryable.
+  stopping any workers; launch errors must leave panes retryable. Profile
+  commands must forward their arguments for naming and per-run Pi options.
+- After setup, wait a bounded time for the matching interactive lead
+  registration and emit one JSON object with `window_id`, `lead_pane_id`,
+  and `lead_pid`. On registration failure, leave the tab alone, emit a null
+  `lead_pid`, and exit nonzero with diagnostics on stderr. This registration
+  does not validate message readiness or delivery. Keep status read-only:
+  allow a stable window ID, and keep status JSON limited to the teammate pair
+  or null.
 - Publish a worker PID pair only for two live registered workers in their
-  assigned panes. Plain teams do not wait unless asked for the lead's PID;
-  never undo a created team because that optional wait failed. Managed teams
-  check pane and process ownership before replacing workers and publish only
-  pairs from the same committed generation. Never act on a missing or
-  repurposed pane. Pi registers a matching launch only at interactive process
-  startup, independently of activity and reload. Append only the shared and
-  current-role guidance after verifying live interactive team membership. Role
-  guidance must not replace existing prompts or impose a messaging restriction.
+  assigned panes. Managed teams check pane and process ownership before
+  replacing workers and publish only pairs from the same committed generation.
+  Never act on a missing or repurposed pane. Pi registers a matching launch
+  only at interactive process startup, independently of activity and reload.
+  Append only the shared and current-role guidance after verifying live
+  interactive team membership. Role guidance must not replace existing
+  prompts or impose a messaging restriction.
 
 ## Development and validation
 

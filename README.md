@@ -437,58 +437,85 @@ tmux's `:` prompt.
 
 ### Start a Pi team in a new tab
 
-From a shell in a workmux workspace, run `workmux team new`. Put `pi` on that
-shell's `PATH` first; no workmux agent plugin is required for a plain team.
+Install or update the Workmux Pi extension with `workmux install pi` for PID
+registration and role guidance, and put `pi` on your `PATH`. From a shell or
+Pi's `bash` tool in a workmux workspace, run:
 
-Workmux inserts the team tab immediately after the calling tab and selects its
-lead pane. The original shell and layout stay intact. The team tab has a
-sidebar and three side-by-side Pi panes: lead, teammate 1 (the liaison), and
-teammate 2. All three use the tmux session environment with the caller's `PATH`
-and working directory. They share files, not chat history. There is no automatic
-delegation or edit isolation.
+```sh
+workmux team new 'Review workspace startup'
+```
 
-Put per-run Pi arguments after `--`, for example
-`workmux team new -- --name 'initial design'`. `new` passes them only to the
-lead, even when it starts teammates. Workmux does not carry the arguments over
-to future team commands. Keep Workmux options such as `--wait-for-pid`
-before `--`.
+Workmux inserts the new tab after the calling tab without switching to it or
+changing the calling tab's focus or layout. The team tab has a sidebar and
+three side-by-side Pi panes: lead, teammate 1 (the liaison), and teammate 2.
+They use the tmux session environment with the caller's `PATH` and working
+directory. They share files, not chat history. There is no automatic
+assignment or edit isolation.
 
-Run `workmux team status` from the team tab to see the role assignments. They
-follow pane IDs, not pane positions or running processes. Closing a role's pane
-or moving it to another tab marks it missing. Within the same workspace, tmux's
-`move-window` and `swap-window` can reorder whole tabs without changing teams.
+The required task name becomes the tab title and the default display name for
+a fresh lead Pi session. Put per-run Pi arguments after `--`, for example
+`workmux team new 'Review workspace startup' -- --name 'Startup review lead'`.
+That explicit Pi name overrides the default without changing the tab title.
+If you ask Pi to resume an existing session, for example with `--continue` or
+`--session`, Workmux does not set a default name. Pass `--name` (or `-n`) only
+if you want to rename it. `new` passes the arguments only to the lead and does
+not save them for later commands.
 
-Install or update the Workmux Pi extension (`workmux install pi`) before
-creating the team to enable Pi PID discovery and built-in role guidance. From
-the lead pane (including Pi's `bash` tool), run `workmux team status --json`.
-For either a plain or managed team it returns a pair such as
-`{"teammate 1": 172, "teammate 2": 173}`, or `null` if either teammate has no
-current registration. Plain teams start without waiting for registration. These
-are Pi process IDs, not tmux pane IDs, and registration does not guarantee that
-a separate messaging extension is ready.
+`new` waits briefly for the interactive lead to register with the Workmux
+extension. A successful launch prints one JSON object to standard output:
 
-Give the task to the lead. The guidance asks the lead to delegate all task
-work, including validation, through the liaison. The teammates work as equals,
-cross-check each other's work, and send one agreed result through the liaison
-for the lead to report back to you. If the teammates need a decision, they ask
-the lead through the liaison. For agents to message one another, also configure
-a separate `peer_send` provider such as Peloton. Workmux supplies the guidance,
-not message delivery, and does not enforce the communication route.
+```json
+{"window_id": "@42", "lead_pane_id": "%76", "lead_pid": 174}
+```
 
-To create a team and contact its lead programmatically, run
-`workmux team new --wait-for-pid` (also works with `--profile`). It requires
-the Workmux Pi extension and prints just the registered lead's Pi PID. If
-registration fails or times out, the command exits nonzero without a PID and
-does not roll back the new team. Plain panes still close normally on exit.
-Without the flag, `new` does not wait for the lead. Text `team status` shows
-its PID once registered; `status --json` still reports only the teammate pair.
-Scripts using the former wait flag or worker JSON keys must update. Recreate an
-already-running team launched under the former role names to get the guidance.
+This is the Pi process ID, not the pane ID. If lead registration fails or
+times out after setup, `new` returns the same object with `"lead_pid": null`,
+writes a diagnostic to standard error, and exits nonzero. It does not undo
+the launch. Plain Pi panes still close normally on exit. If a script used
+`--wait-for-pid`, remove the flag, pass a task name, and read `lead_pid` from
+the JSON instead of reading a bare PID.
 
-Close the team tab to end the team and remove its metadata. A plain team tab
-also closes automatically after the last Pi pane exits; exiting the lead
-alone doesn't stop the others. tmux handles tab renumbering according to the
-session's `renumber-windows` setting. No `workmux team clear` is needed.
+Run `workmux team status` from the team tab to see the role assignments and
+registered PIDs. From the calling tab, use `workmux team status --window @42`
+with your window ID.
+Assignments follow pane IDs, not positions or running processes. Closing a
+role's pane or moving it out of the tab marks it missing. Within the same
+workspace, tmux's `move-window` and `swap-window` can reorder whole tabs
+without changing assignments. With `--json`, status still returns just the
+registered teammate pair, for example `{"teammate 1": 172, "teammate 2": 173}`,
+or `null` when no current pair is available. Both workers must register
+before a pair is available.
+
+#### Hand off a task and collect the result
+
+1. Prepare a brief with the objective, constraints, and what counts as done.
+   Use a short, recognizable task name when creating the team.
+2. Keep the returned `window_id`. Use `lead_pid` to send the brief with your
+   configured messaging tool (for example, `peer_send` from Peloton), or
+   select the team tab and give it to the lead directly. Ask the lead to
+   acknowledge receipt: Pi registration is not proof of message delivery or
+   messaging readiness. Workmux supplies the role guidance, not the messaging
+   tool, and does not enforce a communication route.
+3. If registration or delivery times out, inspect the existing tab with
+   `workmux team status --window @42` (substitute your ID). Do not automatically
+   launch a duplicate or close the tab. The lead might still be starting,
+   waiting for a Pi prompt to be resolved, or working on the brief.
+4. The lead coordinates work through the liaison. The teammates work as equals
+   and cross-check one another's work. The lead raises questions or blockers
+   with the assigner and sends back the pair's consolidated result.
+5. After the work is finished and reviewed, verify the saved window ID with
+   `workmux team status --window @42` on the same tmux server. Status only
+   shows assigned roles, so inspect the actual tab and its panes too: list
+   them with `tmux list-panes -t @42` and check what's running in them. Leave
+   the tab open if it contains unrelated work, is still needed for review,
+   or you're unsure. Otherwise, to stop the team, run `tmux kill-window -t @42`
+   with the verified ID from a pane on that server. From outside tmux,
+   explicitly select the same server with `tmux -S SOCKET` or `tmux -L NAME`.
+   A plain team tab also closes automatically after its last Pi pane exits;
+   exiting the lead alone does not stop the others. `workmux team clear`
+   forgets role assignments but does not close the tab or stop any process.
+
+For a short launcher guide, run `workmux team --help`.
 
 #### Launch workers by project phase (Linux)
 
@@ -504,34 +531,43 @@ command = 'exec pi "$@"'
 command = 'exec workmux team launch bwrap --read-only=. --read-write=notes/ -- "$@"'
 
 [team.profiles.build]
-command = 'exec workmux team launch bwrap --read-only=. --read-write=src/ --read-write=tests/'
+command = 'exec workmux team launch bwrap --read-only=. --read-write=src/ --read-write=tests/ -- "$@"'
 ```
 
-From the project root, run `workmux team new --profile lead`. This starts the
-lead and reserves two empty worker panes. From the lead, run
-`workmux team reset --profile design` to start both workers. After design,
-`workmux team reset --profile build` replaces them in place without restarting
-the lead. `workmux team status` shows the reserved panes or their profiles and
-any writable paths reported by the launcher. `status --json` returns `null`
-until both workers register, then returns their Pi PID pair. Successful reset
-prints the new pair in the same format.
+From the project root, run `workmux team new --profile lead 'Startup checks'`.
+This starts the lead and reserves two empty worker panes. From the lead, run
+`workmux team reset --profile design 'Design startup checks'` to start both
+workers. For the build phase, run
+`workmux team reset --profile build 'Implement startup checks'` to replace
+both workers without renaming the tab or restarting the lead.
+`workmux team status` shows the reserved panes or their profiles and any
+writable paths reported by the launcher. `status --json` returns `null` until
+both workers register, then returns their Pi PID pair. Successful reset prints
+the new pair in the same format.
 
-`workmux team reset --profile design -- --name 'design review'` supplies the
-same Pi arguments to both replacement workers. Profiles receive arguments
-from either team command as shell positional parameters. Use `"$@"` as in
-`lead` and `design` to forward them without splitting; a profile that does not
-use them, such as `build` above, ignores them. In `design`, the inner `--`
-separates Bubblewrap options from Pi arguments.
+The required phase name is the default display name for both fresh worker Pi
+sessions. As with `new`, an explicit Pi name overrides it, and a resumed
+session is not renamed by default. For example,
+`workmux team reset --profile design 'Design startup checks' -- --name 'Design review'`
+uses `Design review` for both workers. Profiles receive the Pi arguments as
+shell positional parameters. Use `"$@"` to forward them without splitting;
+a profile that does not forward them ignores the name and the other Pi
+arguments. The `--` in the `design` and `build` commands separates Bubblewrap
+options from Pi arguments.
 
 Selecting a profile runs project-controlled shell code, just like running a
 project script. Workmux reads `.workmux/config.toml` from the directory saved
 at creation and runs each chosen `command` there with non-login `sh -c`.
 Environment expansion and quoting follow normal shell rules. There is no
-user-wide config or fallback; bare `team new` and `team status` do not load
-profile files. A custom command should start a fresh foreground interactive Pi
-and preserve the tmux and Workmux environment. Workers need `tmux` on their
-`PATH`, access to the tmux socket and the installed Pi extension, and PIDs that
-are visible to Workmux. Workmux sets `WORKMUX_TEAM_PROFILE` and
+user-wide config or fallback; `team new` without `--profile` and `team status`
+do not load profile files. A custom command should start a fresh foreground
+interactive Pi by default and preserve the tmux and Workmux environment. Pass
+Pi naming and resume options through the team command. Workmux cannot see
+options embedded in a profile or its launcher: if a profile always resumes a
+session and also forwards the default `--name`, Pi can rename that existing
+session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
+installed Pi extension, and PIDs visible to Workmux. Workmux sets
+`WORKMUX_TEAM_PROFILE` and
 `WORKMUX_TEAM_ROLE` for the command, and a unique `WORKMUX_TEAM_LAUNCH_ID` for
 each Pi launch.
 

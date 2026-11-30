@@ -11,11 +11,12 @@ import re
 import select
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from uuid import uuid4
 
-from .core import TMUX_EXECUTABLE, Tmux, WorkmuxError, quote_tmux, tmux_argument
+from .core import TMUX_EXECUTABLE, Tmux, WorkmuxError, quote_tmux
 from .layouts import split_sizes
 from .team_worker import EXPECTED, LEADER, OWNER, REFUSED, REGISTRATION, SPAWN, START, process_details, process_stat
 
@@ -128,8 +129,77 @@ def _clear(tmux: Tmux, window: str, ids: list[str] | None = None, legacy_name: s
              *_unset_owned(tmux, window, _LEGACY_NAME_OPTION, legacy_name))
 
 
-def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
-             wait_for_pid: bool = False, pi_args: tuple[str, ...] = ()) -> int | None:
+# Pi's built-in options take a separate value, which can itself look like a
+# naming/resume flag (for instance, an appended prompt). Pi parses any flags
+# after its own -- as message text instead.
+_PI_VALUE_OPTIONS = frozenset((
+    "--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt",
+    "--session-dir", "--models", "--tools", "-t", "--exclude-tools", "-xt", "--thinking",
+    "--export", "--extension", "-e", "--skill", "--prompt-template", "--theme",
+))
+_PI_KEEP_NAME = frozenset(("--name", "-n", "--continue", "-c", "--resume", "-r", "--session"))
+
+
+def _pi_runtime_args(pi_args: tuple[str, ...]):
+    # Pi takes --agent-dir out of the raw argv before its main parser (even
+    # when a preceding option would otherwise consume it as a value).
+    raw = iter(pi_args)
+    for arg in raw:
+        if arg == "--agent-dir":
+            next(raw, None)
+        else:
+            yield arg
+            if arg == "--":
+                yield from raw
+                break
+
+
+def _named_pi_args(name: str, pi_args: tuple[str, ...]) -> tuple[str, ...]:
+    if not name.strip() or "\x00" in name:
+        raise WorkmuxError("A nonempty team task name is required.")
+    options = _pi_runtime_args(pi_args)
+    fork = session_id = ""
+    for option in options:
+        if option == "--":
+            break
+        if option in _PI_KEEP_NAME:
+            return pi_args
+        if option == "--fork":
+            fork = next(options, fork)
+        elif option == "--session-id":
+            session_id = next(options, session_id)
+        elif option in _PI_VALUE_OPTIONS:
+            next(options, None)
+    # A fork always makes a new copy; with --session-id alone Pi might reopen.
+    if session_id and not fork:
+        return pi_args
+    # Pi inspects some raw tokens (e.g. --agent-dir) without regard to their
+    # position. A leading space makes a dash-prefixed name inert; Pi trims it.
+    return ("--name", " " + name if name.startswith("-") else name, *pi_args)
+
+
+def _tmux_literal(value: str) -> str:
+    # new-window -n and -c expand formats. Protect format syntax and style
+    # markers, and end on the closing brace (not an argv command separator).
+    return "#{l:" + value.replace("#", "##").replace("}", "#}").replace(",", "#,") + "}"
+
+
+@dataclass(frozen=True)
+class TeamStart:
+    window_id: str
+    lead_pane_id: str
+    lead_pid: int | None = None
+
+
+class TeamRegistrationError(WorkmuxError):
+    def __init__(self, handle: TeamStart, error: str):
+        self.handle = handle
+        super().__init__(f"Team tab {handle.window_id} was created, but lead Pi registration failed: {error}")
+
+
+def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None = None,
+             pi_args: tuple[str, ...] = ()) -> TeamStart:
+    pi_args = _named_pi_args(name, pi_args)
     if not source:
         raise WorkmuxError("Run team new from inside a workmux pane.")
     caller = tmux.pane(source)
@@ -147,9 +217,9 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
             raise WorkmuxError("pi was not found on your PATH.")
         executable = os.path.abspath(pi)
 
-    start_directory = tmux_argument(directory.replace("#", "##"))  # -c expands tmux formats.
+    start_directory = _tmux_literal(directory)
     window, lead = tmux.run("new-window", "-ad", "-t", caller.session + ":" + caller.window,
-                           "-n", "team", "-c", start_directory, "-P", "-F",
+                           "-n", _tmux_literal(name), "-c", start_directory, "-P", "-F",
                            "#{window_id}\t#{pane_id}", "").split("\t")
     target = caller.session + ":" + window
     empty = _eq("pane_pid", "")
@@ -160,7 +230,7 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
         pane_target = target + "." + pane
         # Plain Pi panes disappear on exit even if the user retains exited panes
         # elsewhere. Do not use -k: a manually started job is not ours to replace.
-        # Open the registration slot before spawning; waiting is opt-in.
+        # Open the registration slot before spawning.
         owned[pane] = "#{||:" + empty + "," + _marker(launch) + "}"
         _checked(tmux, pane_target, empty,
                  _command(*_set(pane_target, "remain-on-exit", "off"), ";",
@@ -204,19 +274,19 @@ def new_team(tmux: Tmux, source: str | None, *, profile: str | None = None,
                     start_pi(pane, role, lead_token, pi_args)
                 else:
                     start_pi(pane, role, uuid4().hex)
-        if not wait_for_pid:
-            tmux.run("select-pane", "-t", target + "." + lead, ";", "select-window", "-t", target)
     except (WorkmuxError, OSError, KeyboardInterrupt):
         with suppress(WorkmuxError, OSError):
             _discard_new_tab(tmux, target, owned)
         raise
-    if wait_for_pid:
-        # Creation succeeded. Don't roll back a running team on an optional wait
-        # failure, even if a short-lived lead has already lost its pane.
-        with suppress(WorkmuxError):
-            tmux.run("select-window", "-t", target, ";", "select-pane", "-t", target + "." + lead)
-        return _wait_for_lead_pid(tmux, window, lead, lead_token)
-    return None
+    # The tab is now created. A failed wait must not undo creation, and the
+    # caller needs the same handle to inspect it without changing focus.
+    handle = TeamStart(window, lead)
+    try:
+        return replace(handle, lead_pid=_wait_for_lead_pid(tmux, window, lead, lead_token))
+    except (WorkmuxError, OSError) as error:
+        raise TeamRegistrationError(handle, str(error)) from error
+    except KeyboardInterrupt as error:
+        raise TeamRegistrationError(handle, "interrupted while waiting.") from error
 
 
 def _discard_new_tab(tmux: Tmux, target: str, owned: dict[str, str]) -> None:
@@ -682,7 +752,8 @@ def _run_generation(tmux: Tmux, window: str, ids: list[str], team: _Managed, pre
             os.close(fd)
 
 
-def reset_team(tmux: Tmux, source: str, profile: str, *, pi_args: tuple[str, ...] = ()) -> str:
+def reset_team(tmux: Tmux, source: str, profile: str, name: str, *, pi_args: tuple[str, ...] = ()) -> str:
+    pi_args = _named_pi_args(name, pi_args)
     _require_linux()
     window = _window(tmux, source)
     with _lock(tmux, window):
@@ -704,7 +775,7 @@ def _new_managed(tmux: Tmux, window: str, lead: str, team: _Managed,
     for width in widths:
         owner = f"{team.id}.{uuid4().hex}"
         pane = tmux.run("split-window", "-hdP", "-l", str(width), "-c",
-                        tmux_argument(team.directory.replace("#", "##")), "-t", window + "." + ids[-1],
+                        _tmux_literal(team.directory), "-t", window + "." + ids[-1],
                         "-F", "#{pane_id}", "-e", f"{SPAWN}={owner}", *_worker_args(window, owner, "reserve"))
         ids.append(pane)
         owned[pane] = _marker(owner)
@@ -777,11 +848,11 @@ class _Slot:
         return None
 
 
-def _live_slots(tmux: Tmux, window: str) -> dict[str, _Slot]:
+def _live_slots(tmux: Tmux, window: str, *, timeout: float | None = None) -> dict[str, _Slot]:
     guard = _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"), "#{!:#{@workspace-sidebar}}")
     fmt = "\t".join((*map(_var, ("pane_id", "pane_pid", EXPECTED, REGISTRATION)), guard))
     slots = {}
-    for line in tmux.run("list-panes", "-t", window, "-F", fmt).splitlines():
+    for line in tmux.run("list-panes", "-t", window, "-F", fmt, timeout=timeout).splitlines():
         fields = line.split("\t")
         if len(fields) == 5:
             pane, leader, expected, registration, valid = fields
@@ -792,21 +863,18 @@ def _live_slots(tmux: Tmux, window: str) -> dict[str, _Slot]:
 
 def _wait_for_lead_pid(tmux: Tmux, window: str, lead: str, launch: str) -> int:
     deadline = time.monotonic() + _START_TIMEOUT
-    context = f"Team tab {window} was created, but lead Pi registration failed"
-    while True:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            slot = _live_slots(tmux, window).get(lead)
-        except WorkmuxError as error:
-            raise WorkmuxError(f"{context}: {error}") from error
+            slot = _live_slots(tmux, window, timeout=remaining).get(lead)
+        except subprocess.TimeoutExpired:
+            break
         if slot is None or slot.expected != launch:
-            raise WorkmuxError(f"{context}: lead pane {lead} exited, moved, or changed.")
+            raise WorkmuxError(f"lead pane {lead} exited, moved, or changed.")
         if (pid := slot.pid()) is not None:
             return pid
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkmuxError(f"{context} within {_START_TIMEOUT:g}s. Check pane {lead} and install or update "
-                               "the Workmux Pi extension (`workmux install pi`).")
-        time.sleep(min(_POLL, remaining))
+        time.sleep(max(0.0, min(_POLL, deadline - time.monotonic())))
+    raise WorkmuxError(f"no registration within {_START_TIMEOUT:g}s. Check pane {lead} and install or update "
+                       "the Workmux Pi extension (`workmux install pi`).")
 
 
 def _plain_pair(slots: dict[str, _Slot], ids: list[str]) -> dict[str, int] | None:
@@ -818,8 +886,17 @@ def _plain_pair(slots: dict[str, _Slot], ids: list[str]) -> dict[str, int] | Non
     return pair
 
 
-def team_status(tmux: Tmux, source: str, *, as_json: bool = False) -> str:
-    window = _window(tmux, source)
+def team_status(tmux: Tmux, source: str | None = None, *, window: str | None = None, as_json: bool = False) -> str:
+    if window is None:
+        if not source:
+            raise WorkmuxError("Pass a source pane or a team window ID.")
+        window = _window(tmux, source)
+    else:
+        if not re.fullmatch(r"@[0-9]+", window):
+            raise WorkmuxError("Pass a stable tmux window ID (for example, @12) to --window.")
+        managed_link = _all(_eq("@workmux", "1"), _eq("window_id", window))
+        if not tmux.run("list-windows", "-a", "-f", managed_link, "-F", "#{window_id}"):
+            raise WorkmuxError(f"Window {window} is not in a workmux workspace on this server.")
     ids, managed, _ = _team(tmux, window)
     pair = state = None
     panes = {}

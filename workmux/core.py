@@ -314,12 +314,14 @@ class Tmux:
     def selector(self) -> list[str]:
         return ["-S", self.socket] if self.socket else ["-L", self.server]
 
-    def run(self, *args: str, input: str | None = None, missing_ok: bool = False) -> str:
+    def run(self, *args: str, input: str | None = None, missing_ok: bool = False,
+            timeout: float | None = None) -> str:
         startup = [] if self.start_server else ["-N"]
         try:
             result = subprocess.run(
                 [TMUX_EXECUTABLE, *self.selector, *startup, "-f", os.devnull, *args], input=input, text=True,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=self.timeout,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                timeout=self.timeout if timeout is None else timeout,
             )
         except FileNotFoundError as error:
             raise WorkmuxError("tmux is not installed. Install tmux 3.8 or newer.") from error

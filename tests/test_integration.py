@@ -333,13 +333,17 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', content.id, '#{pane_pid}'), old_content_pid)
         self.assertNotEqual(self.tmux.run('display-message', '-p', '-t', sidebar.id, '#{pane_pid}'), old_sidebar_pid)
 
-    def fake_team_pi(self):
+    def fake_team_pi(self, *, register_lead=False):
         directory = Path(self.temporary.name) / "fake ' Pi; bin"
         directory.mkdir()
         executable = directory / "pi"
         report_path = shlex.quote(self.temporary.name) + '/"$TMUX_PANE".pi'
+        registration = '''if [ "$WORKMUX_TEAM_ROLE" = lead ]; then
+    tmux -S "${TMUX%,*,*}" set-option -p -t "$TMUX_PANE" @workmux_team_registration "$WORKMUX_TEAM_LAUNCH_ID:$$"
+fi''' if register_lead else ''
         executable.write_text(f'''#!/bin/sh
 printf '%s\\n' "$PWD" "$PATH" "$WORKMUX_TEAM_ROLE" > {report_path}
+{registration}
 IFS= read -r input
 ''')
         executable.chmod(0o755)
@@ -350,9 +354,10 @@ IFS= read -r input
         self.tmux.split(caller.id, "down")
         next_window = self.tmux.pane(self.tmux.new_tab(caller.id, "next")).window
         self.tmux.run("select-window", "-t", caller.window, ";", "select-pane", "-t", caller.id)
-        executable = self.fake_team_pi()
+        executable = self.fake_team_pi(register_lead=True)
         root = Path(self.temporary.name)
         directory = root / "repo space; ' $literal #{session_name};"
+        name = "task space; ' \" $literal #{session_name} #(echo not-expanded) #[fg=red], é;"
         directory.mkdir()
         border = '#{?#{E:@workmux-team-role},[#{E:@workmux-team-role}],#{pane_title}}'
         self.tmux.run("set-option", "-g", "pane-border-status", "top", ";",
@@ -360,14 +365,15 @@ IFS= read -r input
                       "set-option", "-gw", "remain-on-exit", "on", ";",
                       "set-option", "-t", session, "renumber-windows", "off")
         pty_master, _, _ = self.attach(session)
-        fmt = "#{window_id} #{window_layout} #{pane_id} #{pane_pid}"
+        self.tmux.run("resize-pane", "-Z", "-t", caller.id)
+        fmt = "#{window_id} #{window_layout} #{window_visible_layout} #{window_zoomed_flag} #{pane_id} #{pane_pid} #{pane_active}"
         original = self.tmux.run("list-panes", "-t", caller.window, "-F", fmt)
         returned = root / "original-shell-returned"
         stdout = root / "team-stdout"
         suffix = str(root / 'unused $literal "path";')
         command = (f"cd {shlex.quote(str(directory))} && "
                    f"PATH={shlex.quote(str(executable.parent))}:\"$PATH\":{shlex.quote(suffix)} "
-                   f"workmux team new > {shlex.quote(str(stdout))}; "
+                   f"workmux team new {shlex.quote(name)} > {shlex.quote(str(stdout))}; "
                    f"printf '%s' \"$?\" > {shlex.quote(str(returned))}\r")
         os.write(pty_master, command.encode())
 
@@ -381,10 +387,15 @@ IFS= read -r input
 
         eventually(lambda: returned.exists() and returned.read_text(), "calling shell did not resume")
         self.assertEqual(returned.read_text(), "0", self.tmux.run("capture-pane", "-p", "-t", caller.id))
-        self.assertEqual(stdout.read_text(), "")
+        handle = json.loads(stdout.read_text())
+        self.assertEqual(set(handle), {"window_id", "lead_pane_id", "lead_pid"})
         eventually(started, "the three panes did not start Pi with the caller's directory and PATH")
+        self.assertEqual(self.tmux.pane(session + ":").id, caller.id)
         self.assertEqual(self.tmux.run("list-panes", "-t", caller.window, "-F", fmt), original)
-        master = self.tmux.pane(session + ":")
+        master = self.tmux.pane(handle["lead_pane_id"])
+        self.assertEqual(master.window, handle["window_id"])
+        self.assertEqual(handle["lead_pid"], int(self.tmux.run("display-message", "-p", "-t", master.id, "#{pane_pid}")))
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", master.id, "#{window_name}"), name)
         self.assertNotIn(master.window, (caller.window, next_window))
         indices = "#{window_index}:#{window_id}"
         self.assertEqual(self.tmux.run("list-windows", "-t", session, "-F", indices).splitlines(),
@@ -402,7 +413,7 @@ IFS= read -r input
         self.assertLessEqual(max(widths) - min(widths), 1)
         data = self.tmux.run("show-options", "-wqv", "-t", master.window, "@workmux-team")
         self.assertEqual(json.loads(data), {"panes": [master.id, first, second]})
-        status = f"lead\t{master.id}\nteammate 1\t{first}\nteammate 2\t{second}"
+        status = f"lead\t{master.id} (PID {handle['lead_pid']})\nteammate 1\t{first}\nteammate 2\t{second}"
         self.assertEqual(team_status(self.tmux, sidebar), status)
         self.assertEqual(team_status(self.tmux, sidebar, as_json=True), 'null')
         for pane, role, label in ((master.id, "lead", "lead"), (first, "teammate 1", "teammate 1 · liaison"),
@@ -413,11 +424,12 @@ IFS= read -r input
         for pane in (sidebar, caller.id):
             self.assertEqual(self.tmux.run("display-message", "-p", "-t", pane, "#{E:@workmux-team-role}"), "")
 
+        self.tmux.run("select-window", "-t", master.window)
         self.tmux.run("send-keys", "-t", master.id, "done", "Enter")
         eventually(lambda: {pane.id for pane in self.tmux.panes(master.window)} == {sidebar, first, second})
         eventually(lambda: self.tmux.pane(session + ":").id == first,
                    "exiting the lead should focus the first teammate, not the sidebar")
-        self.assertEqual(team_status(self.tmux, sidebar), status.replace(master.id, master.id + " (missing)", 1))
+        self.assertEqual(team_status(self.tmux, sidebar), status.replace(f"(PID {handle['lead_pid']})", "(missing)"))
         self.tmux.run("send-keys", "-t", first, "done", "Enter")
         eventually(lambda: self.tmux.pane(session + ":").id == second,
                    "exiting the active worker should focus the remaining worker")
@@ -455,15 +467,38 @@ IFS= read -r input
 ''')
         return executable
 
-    def test_plain_team_discovers_registered_pi_children_without_waiting_at_launch(self):
+    def background_lead(self, caller):
+        windows = self.tmux.run('list-windows', '-t', caller.session, '-F', '#{window_id}').splitlines()
+        if len(windows) == 2:
+            window, = set(windows) - {caller.window}
+            metadata = self.tmux.run('show-options', '-wqv', '-t', window, '@workmux-team')
+            if metadata:
+                return self.tmux.pane(json.loads(metadata)['panes'][0])
+
+    def test_plain_team_discovers_registered_pi_children_without_waiting_for_teammates(self):
         session, caller, _ = self.workspace()
         root = Path(self.temporary.name)
         executable = self.registering_team_pi()
-        with patch('workmux.teams.shutil.which', return_value=str(executable)):
-            self.assertIsNone(new_team(self.tmux, caller.id))
-        master = self.tmux.pane(session + ':')
+        name = 'Inspect lead argv'
+        with patch.dict(os.environ, PATH=f'{executable.parent}{os.pathsep}{os.environ["PATH"]}'):
+            create = self.team_cli(caller.id, 'new', name, asynchronous=True)
+        try:
+            master = eventually(lambda: self.background_lead(caller))
+            (root / (master.id + '.allow')).touch()
+            stdout, stderr = create.communicate(timeout=5)
+            self.assertEqual((create.returncode, stderr), (0, ''))
+        finally:
+            if create.poll() is None:
+                create.kill()
+                create.communicate()
+        handle = json.loads(stdout)
+        self.assertEqual(handle['window_id'], master.window)
+        self.assertEqual(handle['lead_pane_id'], master.id)
         _, first, second = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window,
                                                     '@workmux-team'))['panes']
+        for pane, expected_args in ((master.id, ['--name', name]), (first, []), (second, [])):
+            report = root / (pane + '.args')
+            self.assertEqual(json.loads(eventually(lambda: report.exists() and report.read_text())), expected_args)
         expected = '@workmux_team_expected_launch'
         registration = '@workmux_team_registration'
 
@@ -480,8 +515,9 @@ IFS= read -r input
             self.assertEqual((result.returncode, result.stderr), (0, ''))
             return json.loads(result.stdout)
 
-        self.assertIsNone(status())
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
         _, master_pid = register(master.id)
+        self.assertEqual(handle['lead_pid'], master_pid)
         self.assertEqual(team_status(self.tmux, master.id).splitlines()[0], f'lead\t{master.id} (PID {master_pid})')
         self.assertIsNone(status())  # The lead is not part of the teammate pair.
         first_report, first_pid = register(first)
@@ -490,6 +526,18 @@ IFS= read -r input
         pair = {'teammate 1': first_pid, 'teammate 2': second_pid}
         self.assertEqual(status(), pair)
         self.assertIn(f'teammate 1\t{first} (PID {first_pid})', team_status(self.tmux, master.id))
+        self.tmux.run('rename-window', '-t', master.window, 'Renamed team', ';',
+                      'move-window', '-d', '-s', master.window, '-t', session + ':9')
+        for flags, expected in ((['--json'], pair), ([], team_status(self.tmux, master.id))):
+            env = dict(os.environ)
+            env.pop('TMUX', None)
+            env.pop('TMUX_PANE', None)
+            by_window = subprocess.run(['workmux', '--socket', self.socket, 'team', 'status',
+                                        '--window', master.window, *flags], env=env, capture_output=True,
+                                       text=True, timeout=5)
+            self.assertEqual((by_window.returncode, by_window.stderr), (0, ''))
+            self.assertEqual(json.loads(by_window.stdout) if flags else by_window.stdout.rstrip(), expected)
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
         self.tmux.run('join-pane', '-hd', '-s', first, '-t', caller.id)
         self.assertIsNone(status())
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', first, '#{E:@workmux-team-role}'), '')
@@ -520,15 +568,15 @@ IFS= read -r input
         session, caller, _ = self.workspace()
         root = Path(self.temporary.name)
         executable = self.registering_team_pi()
-        pi_args = ['--name=initial design', '', ';', '"\'\\\n$literal #{session_name} é']
+        pi_args = ['--name', 'initial design', '', ';', '"\'\\\n$literal #{session_name} é']
         with patch.dict(os.environ, PATH=f'{executable.parent}{os.pathsep}{os.environ["PATH"]}'):
-            create = self.team_cli(caller.id, 'new', '--wait-for-pid', '--', *pi_args, asynchronous=True)
+            create = self.team_cli(caller.id, 'new', 'Task title', '--', *pi_args, asynchronous=True)
         try:
             def launched_master():
-                pane = self.tmux.pane(session + ':')
-                pid_file = root / (pane.id + '.pid')
-                if pane.window != caller.window and pid_file.exists() and (pid := pid_file.read_text()):
-                    return pane, int(pid)
+                if pane := self.background_lead(caller):
+                    pid_file = root / (pane.id + '.pid')
+                    if pid_file.exists() and (pid := pid_file.read_text()):
+                        return pane, int(pid)
 
             def pane_pid(pane):
                 return int(self.tmux.run('display-message', '-p', '-t', pane, '#{pane_pid}'))
@@ -545,7 +593,10 @@ IFS= read -r input
             self.tmux.run('set-option', '-p', '-t', master.id, option, '')
             (root / (master.id + '.allow')).touch()
             stdout, stderr = create.communicate(timeout=5)
-            self.assertEqual((create.returncode, stdout, stderr), (0, f'{pid}\n', ''))
+            self.assertEqual((create.returncode, stderr), (0, ''))
+            self.assertEqual(json.loads(stdout), {'window_id': master.window, 'lead_pane_id': master.id, 'lead_pid': pid})
+            self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
+            self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), 'Task title')
             self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
             ids = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window, '@workmux-team'))['panes']
             for pane, expected_args in zip(ids, [pi_args, [], []]):
@@ -556,7 +607,7 @@ IFS= read -r input
                 create.kill()
             create.communicate()
 
-    def test_team_new_wait_timeout_leaves_new_tab_and_prints_no_pid(self):
+    def test_team_new_wait_timeout_returns_handle_with_null_pid_and_leaves_tab(self):
         session, caller, _ = self.workspace()
         executable = self.fake_team_pi()
         server = self.tmux.run('display-message', '-p', '-t', caller.id, '#{pid}')
@@ -564,16 +615,17 @@ IFS= read -r input
         with (patch.dict(os.environ, context), patch('workmux.teams.shutil.which', return_value=str(executable)),
               patch('workmux.teams._START_TIMEOUT', 0.3), patch('sys.stdout', new_callable=io.StringIO) as stdout,
               patch('sys.stderr', new_callable=io.StringIO) as stderr):
-            self.assertEqual(main(['team', 'new', '--wait-for-pid']), 1)
-        self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(main(['team', 'new', 'Unregistered task']), 1)
+        master = self.background_lead(caller)
+        self.assertEqual(json.loads(stdout.getvalue()), {'window_id': master.window,
+                                                         'lead_pane_id': master.id, 'lead_pid': None})
         self.assertRegex(stderr.getvalue().lower(), r'lead.*registration.*within')
-        master = self.tmux.pane(session + ':')
-        self.assertNotEqual(master.window, caller.window)
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{pane_dead}'), '0')
         self.assertEqual(len(self.tmux.panes(master.window)), 4)
         self.assertEqual(team_status(self.tmux, master.id).splitlines()[0], f'lead\t{master.id}')
 
-    def test_team_new_wait_lead_exit_leaves_teammates_and_prints_no_pid(self):
+    def test_team_new_wait_lead_exit_returns_handle_with_null_pid_and_leaves_teammates(self):
         session, caller, _ = self.workspace()
         executable = self.fake_team_pi()
         executable.write_text('''#!/bin/sh
@@ -583,16 +635,18 @@ fi
 IFS= read -r input
 ''')
         with patch.dict(os.environ, PATH=f'{executable.parent}{os.pathsep}{os.environ["PATH"]}'):
-            create = self.team_cli(caller.id, 'new', '--wait-for-pid', asynchronous=True)
+            create = self.team_cli(caller.id, 'new', 'Lead exits', asynchronous=True)
         try:
             stdout, stderr = create.communicate(timeout=5)
-            self.assertEqual((create.returncode, stdout), (1, ''))
+            self.assertEqual(create.returncode, 1)
             self.assertRegex(stderr.lower(), r'lead.*(exit|missing)')
             windows = self.tmux.run('list-windows', '-t', session, '-F', '#{window_id}').splitlines()
             self.assertEqual(len(windows), 2)
             window, = set(windows) - {caller.window}
             master, *workers = json.loads(self.tmux.run('show-options', '-wqv', '-t', window,
                                                         '@workmux-team'))['panes']
+            self.assertEqual(json.loads(stdout), {'window_id': window, 'lead_pane_id': master, 'lead_pid': None})
+            self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
             remaining = {pane.id for pane in self.tmux.panes(window) if not pane.sidebar}
             self.assertEqual(remaining, set(workers))
             self.assertEqual(team_status(self.tmux, workers[0]).splitlines()[0], f'lead\t{master} (missing)')
@@ -633,10 +687,10 @@ IFS= read -r input
         session, caller, _ = self.workspace()
         _, native = self.native_session()
         with self.assertRaisesRegex(WorkmuxError, "not a workmux workspace"):
-            new_team(self.tmux, native)
+            new_team(self.tmux, native, 'Unmanaged task')
         with patch("workmux.teams.shutil.which", return_value=None):
             with self.assertRaisesRegex(WorkmuxError, "pi was not found"):
-                new_team(self.tmux, caller.id)
+                new_team(self.tmux, caller.id, 'Missing Pi')
         self.assertEqual(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}"), caller.window)
 
     def test_team_rolls_back_on_launch_failure_without_touching_caller(self):
@@ -661,7 +715,7 @@ IFS= read -r input
         with (patch("workmux.teams.shutil.which", return_value=str(executable)),
               patch.object(teams, "_checked", side_effect=fail_second_launch)):
             with self.assertRaisesRegex(WorkmuxError, "test launch failure"):
-                new_team(self.tmux, caller.id)
+                new_team(self.tmux, caller.id, 'Launch failure')
         self.assertEqual(len(launches), 1)
         self.assertEqual(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}"), caller.window)
         self.assertEqual(self.tmux.run("list-panes", "-t", caller.window, "-F", fmt), before)
@@ -685,7 +739,7 @@ IFS= read -r input
         with (patch("workmux.teams.shutil.which", return_value=str(executable)),
               patch.object(teams, "_checked", side_effect=repurpose_before_launch)):
             with self.assertRaisesRegex(WorkmuxError, "changed during the operation"):
-                new_team(self.tmux, caller.id)
+                new_team(self.tmux, caller.id, 'Foreign content')
         self.assertIsNotNone(foreign)
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", foreign, "#{pane_dead}"), "0")
         self.assertEqual(self.tmux.pane(session + ":").id, caller.id)
@@ -765,19 +819,23 @@ raise SystemExit(subprocess.call([sys.executable, {str(pi)!r}, *sys.argv[1:]]))
         session, caller, _ = self.workspace()
         fmt = '#{pane_id} #{pane_pid} #{window_layout}'
         before = self.tmux.run('list-panes', '-t', caller.window, '-F', fmt)
-        result = self.team_cli(caller.id, 'new', '--profile', 'lead', '--wait-for-pid', '--', *master_args,
-                               cwd=directory)
+        team_name = 'Managed task'
+        result = self.team_cli(caller.id, 'new', '--profile', 'lead', team_name, '--', *master_args, cwd=directory)
         self.assertEqual((result.returncode, result.stderr), (0, ''))
-        self.assertEqual(result.stdout, (root / 'master-pi').read_text() + '\n')
-        master = self.tmux.pane(session + ':')
+        handle = json.loads(result.stdout)
+        master = self.tmux.pane(handle['lead_pane_id'])
+        self.assertEqual(handle, {'window_id': master.window, 'lead_pane_id': master.id,
+                                  'lead_pid': int((root / 'master-pi').read_text())})
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
         self.assertNotEqual(master.window, caller.window)
         self.assertEqual(self.tmux.run('list-panes', '-t', caller.window, '-F', fmt), before)
         self.assertEqual(team_status(self.tmux, master.id, as_json=True), 'null')
         metadata = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window, '@workmux-team'))
         self.assertEqual(metadata['panes'][0], master.id)
-        result = self.team_cli(master.id, 'reset', '--profile', initial)
+        result = self.team_cli(master.id, 'reset', '--profile', initial, 'Initial phase')
         self.assertEqual((result.returncode, result.stderr), (0, ''))
         self.assertEqual(json.loads(result.stdout), json.loads(team_status(self.tmux, master.id, as_json=True)))
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), team_name)
         terminal = self.attach(session)[0] if attach else None
         return master, terminal, metadata['panes'][1:], directory
 
@@ -831,20 +889,21 @@ signal.pause()
 
         before = self.tmux.run('list-windows', '-t', session, '-F', '#{window_id}')
         config.write_text('[malformed')
-        result = self.team_cli(caller.id, 'new', '--profile', 'lead', cwd=cwd)
+        result = self.team_cli(caller.id, 'new', '--profile', 'lead', 'Task title', cwd=cwd)
         self.assertIn('Cannot load team profiles', result.stderr)
         config.write_text(profile('design'))
-        result = self.team_cli(caller.id, 'new', '--profile', 'lead', cwd=cwd)
+        result = self.team_cli(caller.id, 'new', '--profile', 'lead', 'Task title', cwd=cwd)
         self.assertIn("No team profile 'lead'", result.stderr)
         self.assertEqual(self.tmux.run('list-windows', '-t', session, '-F', '#{window_id}'), before)
         config.write_text(''.join(map(profile, ('lead', 'design', 'broken'))))
-        master_args = ['--name=initial design', '$master #{pane_id};']
-        stdout = cli(caller.id, 'new', '--profile', 'lead', '--wait-for-pid', '--', *master_args)
-        master = self.tmux.pane(session + ':')
+        master_args = ['--session', 'old session.jsonl', '$master #{pane_id};']
+        handle = json.loads(cli(caller.id, 'new', '--profile', 'lead', 'Task title', '--', *master_args))
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
+        master = self.tmux.pane(handle['lead_pane_id'])
         fmt = '#{pane_id} #{pane_left} #{pane_width}'
         layout = self.tmux.run('list-panes', '-t', master.window, '-F', fmt)
         master_pid, args, directory = read_report('lead', 'lead')
-        self.assertEqual(stdout, f'{master_pid}\n')
+        self.assertEqual(handle, {'window_id': master.window, 'lead_pane_id': master.id, 'lead_pid': master_pid})
         self.assertEqual((args, directory), ([*profile_args, *master_args], str(cwd)))
         reserved = cli(master.id, 'status')
         self.assertIn(f'PID {master_pid}', reserved.splitlines()[0])
@@ -853,10 +912,11 @@ signal.pause()
         self.assertEqual(list(cwd.glob('teammate*.json')), [])
         self.assertEqual(cli(master.id, 'status', '--json'), 'null\n')
 
-        worker_args = ['--name=design review', '', '\n; "\' $ #{pane_id}']
-        pair = json.loads(cli(master.id, 'reset', '--profile', 'design', '--', *worker_args, path=cwd.parent))
+        worker_args = ['--', '--resume', '', '\n; "\' $ #{pane_id}']
+        phase = "Design review ' $ ;"
+        pair = json.loads(cli(master.id, 'reset', '--profile', 'design', phase, '--', *worker_args, path=cwd.parent))
         for role, pid in pair.items():
-            self.assertEqual(read_report(role, 'design'), [pid, [*profile_args, *worker_args], str(cwd)])
+            self.assertEqual(read_report(role, 'design'), [pid, [*profile_args, '--name', phase, *worker_args], str(cwd)])
         status = cli(master.id, 'status')
         self.assertEqual(status.count('profile "design"'), 2)
         self.assertEqual(status.count('writable: "notes/with space"'), 2)
@@ -880,25 +940,26 @@ signal.pause()
             self.tmux.run('set-option', '-p', '-t', first, option, previous)
 
         config.write_text('[malformed')
-        result = self.team_cli(master.id, 'reset', '--profile', 'broken', cwd=cwd.parent)
+        result = self.team_cli(master.id, 'reset', '--profile', 'broken', 'Broken phase', cwd=cwd.parent)
         self.assertIn('Cannot load team profiles', result.stderr)
         self.assertEqual(json.loads(cli(master.id, 'status', '--json')), pair)
         config.write_text(''.join(map(profile, ('lead', 'broken', 'build'))))
-        result = self.team_cli(master.id, 'reset', '--profile', 'broken', cwd=cwd.parent)
+        result = self.team_cli(master.id, 'reset', '--profile', 'broken', 'Broken phase', cwd=cwd.parent)
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         self.assertIn('Worker startup failed', result.stderr)
         self.assertEqual(cli(master.id, 'status', '--json'), 'null\n')
 
-        new_pair = json.loads(cli(master.id, 'reset', '--profile', 'build', path=cwd.parent))
+        new_pair = json.loads(cli(master.id, 'reset', '--profile', 'build', 'Resume phase', '--', '-r', path=cwd.parent))
         self.assertTrue(set(pair.values()).isdisjoint(new_pair.values()))
         for role, pid in new_pair.items():
-            self.assertEqual(read_report(role, 'build'), [pid, profile_args, str(cwd)])
+            self.assertEqual(read_report(role, 'build'), [pid, [*profile_args, '-r'], str(cwd)])
         self.assertNotIn('writable:', cli(master.id, 'status'))
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), 'Task title')
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', fmt), layout)
         self.assertEqual(int(self.tmux.run('display-message', '-p', '-t', master.id, '#{pane_pid}')), master_pid)
 
     def test_managed_reset_preserves_layout_focus_and_lead_after_reordering(self):
-        master_args = ['--name=profile master']
+        master_args = ['--name', 'profile lead']
         master, terminal, workers, directory = self.managed_team(attach=True, master_args=master_args)
         root = Path(self.temporary.name)
         self.assertEqual(json.loads((root / 'master-args').read_text()), master_args)
@@ -907,7 +968,7 @@ signal.pause()
             token = self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch')
             return json.loads((root / f'{token}.launch').read_text())
 
-        self.assertEqual([launch_args(pane)[1] for pane in workers], [['design'], ['design']])
+        self.assertEqual([launch_args(pane)[1] for pane in workers], [['design', '--name', 'Initial phase']] * 2)
         self.tmux.run('swap-window', '-d', '-s', master.window, '-t', master.session + ':0')
         self.tmux.run('move-window', '-d', '-s', master.window, '-t', master.session + ':9')
         self.tmux.run('select-window', '-t', master.session + ':' + master.window)
@@ -918,8 +979,8 @@ signal.pause()
         self.tmux.run('resize-pane', '-Z', '-t', master.id)
         fmt = '#{window_layout} #{window_visible_layout} #{window_zoomed_flag} #{pane_active} #{pane_pid}'
         before = self.tmux.run('display-message', '-p', '-t', master.id, fmt)
-        worker_args = ['--name=both workers', '', ';']
-        command = shlex.join(('workmux', 'team', 'reset', '--profile', ';', '--', *worker_args))
+        worker_args = ['-n', 'both workers', '', ';']
+        command = shlex.join(('workmux', 'team', 'reset', '--profile', ';', 'Override phase', '--', *worker_args))
         os.write(terminal, (command + '\r').encode())
         result = root / 'master-result'
         eventually(lambda: result.exists() and result.read_text())
@@ -966,7 +1027,7 @@ signal.pause()
         with (patch('workmux.teams.os.getcwd', return_value=str(root)),
               patch.object(teams, '_checked', side_effect=fail_master_launch)):
             with self.assertRaisesRegex(WorkmuxError, 'test master launch failure'):
-                new_team(self.tmux, caller.id, profile='lead')
+                new_team(self.tmux, caller.id, 'Managed task', profile='lead')
         self.assertEqual(self.tmux.run('list-windows', '-t', session, '-F', '#{window_id}'), caller.window)
         self.assertEqual(self.tmux.run('list-panes', '-t', caller.window, '-F', fmt), before)
         self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
@@ -999,14 +1060,14 @@ signal.pause()
         fmt = '#{pane_id} #{pane_active} #{window_layout}'
         before = self.tmux.run('list-panes', '-t', master.window, '-F', fmt)
         original = json.loads(self.team_cli(master.id, 'status', '--json').stdout)
-        partial = self.team_cli(master.id, 'reset', '--profile', 'partial')
+        partial = self.team_cli(master.id, 'reset', '--profile', 'partial', 'Partial phase')
         self.assertEqual((partial.returncode, partial.stdout), (1, ''))
         self.assertRegex(partial.stderr, r'teammate 2 .*profile command exited with status 23')
         self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[1], '#{pane_dead}'), '1')
         for pane in workers:
             self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch'), '')
-        retry = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        retry = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertEqual((retry.returncode, retry.stderr), (0, ''))
         self.assertEqual(json.loads(retry.stdout), json.loads(self.team_cli(master.id, 'status', '--json').stdout))
         self.assertTrue(set(original.values()).isdisjoint(json.loads(retry.stdout).values()))
@@ -1017,7 +1078,7 @@ signal.pause()
         with patch('workmux.teams._START_TIMEOUT', 0.5):
             with self.assertRaisesRegex(WorkmuxError,
                                         r'teammate 1 .*no live Pi registration; teammate 2 .*no live Pi registration'):
-                reset_team(self.tmux, master.id, 'unregistered')
+                reset_team(self.tmux, master.id, 'unregistered', 'Registration timeout')
         self.assertEqual(team_status(self.tmux, master.id, as_json=True), 'null')
         for pane in workers:
             self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch'), '')
@@ -1031,7 +1092,7 @@ signal.pause()
             with patch('workmux.teams._STOP_TIMEOUT', 0.5):
                 for profile in ('first-attempt', 'retry'):
                     with self.assertRaisesRegex(WorkmuxError, 'Worker teardown did not complete'):
-                        reset_team(self.tmux, master.id, profile)
+                        reset_team(self.tmux, master.id, profile, 'Retry phase')
                     self.assertEqual(team_status(self.tmux, master.id, as_json=True), 'null')
                     self.assertEqual(len(list(root.glob('*.launch'))), 2)
                     self.assertEqual(select.select([fd], [], [], 0)[0], [])
@@ -1039,27 +1100,27 @@ signal.pause()
             if not select.select([fd], [], [], 0)[0]:
                 signal.pidfd_send_signal(fd, signal.SIGTERM)
             os.close(fd)
-        result = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        result = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def test_managed_reset_is_serialized_and_ignores_stale_registration(self):
         master, _, workers, _ = self.managed_team()
         root = Path(self.temporary.name)
         old = self.tmux.run('show-options', '-pqv', '-t', workers[0], '@workmux_team_expected_launch')
-        reset = self.team_cli(master.id, 'reset', '--profile', 'slow', asynchronous=True)
+        reset = self.team_cli(master.id, 'reset', '--profile', 'slow', 'Slow phase', asynchronous=True)
         try:
             def launched():
                 for worker in workers:
                     launch = self.tmux.run('show-options', '-pqv', '-t', worker, '@workmux_team_expected_launch')
                     if not launch or not (root / f'{launch}.launch').exists():
                         return False
-                    if json.loads((root / f'{launch}.launch').read_text())[1] != ['slow']:
+                    if json.loads((root / f'{launch}.launch').read_text())[1] != ['slow', '--name', 'Slow phase']:
                         return False
                 return True
 
             eventually(launched)
             self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
-            blocked = self.team_cli(master.id, 'reset', '--profile', 'other')
+            blocked = self.team_cli(master.id, 'reset', '--profile', 'other', 'Blocked phase')
             self.assertEqual((blocked.returncode, blocked.stdout), (1, ''))
             self.assertIn('Another managed team operation', blocked.stderr)
             stale_guard = '#{==:#{@workmux_team_expected_launch},' + old + '}'
@@ -1087,7 +1148,7 @@ def interrupt_after_park(*args, **kwargs):
     respawn(*args, **kwargs)
     os.kill(os.getpid(), signal.SIGKILL)
 teams._respawn = interrupt_after_park
-teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
+teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interrupted phase')
 '''
         result = subprocess.run([sys.executable, '-c', code, self.socket, master.id],
                                 capture_output=True, text=True, timeout=8)
@@ -1095,7 +1156,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         eventually(lambda: self.tmux.run('display-message', '-p', '-t', workers[0], '#{pane_dead}') == '1')
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[1], '#{pane_dead}'), '0')
         self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
-        retry = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        retry = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Recover phase')
         self.assertEqual((retry.returncode, retry.stderr), (0, ''))
         self.assertTrue(set(committed.values()).isdisjoint(json.loads(retry.stdout).values()))
 
@@ -1103,18 +1164,18 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         master, _, workers, directory = self.managed_team()
         fmt = '#{pane_id} #{pane_pid}'
         before = self.tmux.run('list-panes', '-t', master.window, '-F', fmt)
-        rejected = self.team_cli(workers[0], 'reset', '--profile', 'implementation')
+        rejected = self.team_cli(workers[0], 'reset', '--profile', 'implementation', 'Implement')
         self.assertIn('original lead pane', rejected.stderr)
-        rejected = self.team_cli(master.id, 'reset', '--profile', 'not-defined')
+        rejected = self.team_cli(master.id, 'reset', '--profile', 'not-defined', 'Unknown profile')
         self.assertIn("No team profile 'not-defined'", rejected.stderr)
         renamed = directory.rename(directory.with_name('renamed'))
-        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertIn('Saved team directory is not accessible', rejected.stderr)
         renamed.rename(directory)
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', fmt), before)
         other = self.tmux.run('display-message', '-p', '-t', workers[0], '#{pane_pid}')
         self.tmux.run('break-pane', '-d', '-s', workers[1])
-        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
         self.assertIn('pane is missing, moved', rejected.stderr)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], '#{pane_pid}'), other)
@@ -1125,7 +1186,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         self.tmux.run('respawn-pane', '-k', '-t', master.id, sys.executable, '-c', 'import signal; signal.pause()')
         fmt = '#{pane_id} #{pane_pid} #{pane_dead} #{pane_start_command} #{@workmux_team_registration}'
         before = self.tmux.run('list-panes', '-t', master.window, '-F', fmt)
-        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
         self.assertIn('Original lead pane: pane was not started by this team', rejected.stderr)
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', fmt), before)
@@ -1137,14 +1198,14 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
         self.tmux.run('respawn-pane', '-k', '-t', workers[1], sys.executable, '-c', 'import signal; signal.pause()')
         foreign = self.tmux.run('display-message', '-p', '-t', workers[1], fmt)
         self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
-        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation')
+        rejected = self.team_cli(master.id, 'reset', '--profile', 'implementation', 'Implement')
         self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
         self.assertIn('teammate 2', rejected.stderr)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[1], fmt), foreign)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], fmt), untouched)
         self.tmux.run('respawn-pane', '-k', '-t', workers[1], sys.executable, '-c', 'pass')
         eventually(lambda: self.tmux.run('display-message', '-p', '-t', workers[1], '#{pane_dead}') == '1')
-        self.assertEqual(self.team_cli(master.id, 'reset', '--profile', 'design').returncode, 1)
+        self.assertEqual(self.team_cli(master.id, 'reset', '--profile', 'design', 'Review').returncode, 1)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], fmt), untouched)
 
     def test_managed_tmux_guard_refuses_repurpose_after_preflight(self):
@@ -1164,7 +1225,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started')
 
         with patch.object(teams, '_checked', side_effect=replace_before_park):
             with self.assertRaisesRegex(WorkmuxError, 'changed during the operation'):
-                reset_team(self.tmux, master.id, 'implementation')
+                reset_team(self.tmux, master.id, 'implementation', 'Implement')
         self.assertIsNotNone(foreign)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[1], fmt), foreign)
         self.assertEqual(team_status(self.tmux, master.id, as_json=True), 'null')

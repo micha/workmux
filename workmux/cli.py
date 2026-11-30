@@ -13,9 +13,24 @@ from .layouts import LAYOUTS
 from .plugins import HARNESSES
 
 
-def add_pane(parser: argparse.ArgumentParser) -> None:
+def add_pane(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup) -> None:
     parser.add_argument("--pane", default=os.environ.get("TMUX_PANE"),
                         help="Source pane ID (defaults to TMUX_PANE inside a pane)").completer = completion.panes
+
+
+class _TeamArguments(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Keep NAME and the remainder together so argparse doesn't strip the
+        # separator between NAME and the literal Pi argv.
+        if values and values[0] == "--":
+            values = values[1:]  # Also accept -- before a dash-prefixed NAME.
+        if not values or not values[0].strip():
+            parser.error("a nonempty team task NAME is required")
+        name, *pi_options = values
+        if pi_options and pi_options[0] != "--":
+            parser.error(f"unrecognized arguments: {' '.join(pi_options)} (put Pi arguments after --)")
+        namespace.name = name
+        namespace.pi_args = tuple(pi_options[1:])
 
 
 def parser() -> argparse.ArgumentParser:
@@ -72,32 +87,52 @@ def parser() -> argparse.ArgumentParser:
     new_tab.add_argument("name", nargs="?", default="terminal")
     add_pane(new_tab)
 
-    team = commands.add_parser("team", help="Launch and manage a three-pane Pi team")
+    team = commands.add_parser(
+        "team", help="Launch and manage a three-pane Pi team",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Launching a team for a task?\n"
+            "  1. Prepare a brief: objective, constraints, and what counts as done.\n"
+            "     Run workmux team new NAME with a short, descriptive task name.\n"
+            "  2. Save window_id. Send the brief to lead_pid using your configured\n"
+            "     messaging tool and ask for acknowledgment. Pi registration isn't\n"
+            "     confirmation of message delivery.\n"
+            "  3. On timeout, inspect workmux team status --window ID. Don't\n"
+            "     automatically launch a duplicate or close the tab.\n"
+            "  4. After work and review are done, verify the saved window ID. Team\n"
+            "     status only shows assigned roles. On that same server, list panes\n"
+            "     with tmux list-panes -t ID and inspect what's running in the tab\n"
+            "     before using tmux kill-window -t ID. Leave it open if there's unrelated\n"
+            "     work, it's still needed for review, or you're unsure."
+        ),
+    )
     teams = team.add_subparsers(dest="action", required=True)
     new_team = teams.add_parser(
-        "new", help="Start a team in a new tab after the calling tab",
-        description="Start a plain team, or select a project profile to run its shell command in the lead pane "
-                    "and reserve two teammate panes. Use profiles only in projects you trust.",
+        "new", help="Start a team in a background tab after the calling tab",
+        usage="%(prog)s [-h] [--profile PROFILE] NAME [-- PI_ARG ...]",
+        description="Start a plain team, or select a trusted project profile to run in the lead pane "
+                    "and reserve two teammate panes. Wait briefly for lead Pi registration and print a JSON handle. "
+                    "A registration failure returns nonzero and a handle with a null lead_pid.",
     )
     new_team.add_argument(
-        "--profile", metavar="NAME",
+        "--profile", metavar="PROFILE",
         help="Run a lead profile from .workmux/config.toml in the current directory and reserve teammate panes",
     )
-    new_team.add_argument("--wait-for-pid", action="store_true",
-                          help="Wait for the Workmux Pi extension to register the lead, then print its PID")
-    new_team.add_argument("pi_options", nargs=argparse.REMAINDER, metavar="-- PI_ARG ...",
-                          help="Arguments after -- for the lead only; profiles forward them with \"$@\"")
+    new_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments, metavar="NAME [-- PI_ARG ...]",
+                          help="Tab title and default fresh lead session name; Pi args go to the lead only")
     reset_team = teams.add_parser(
         "reset", help="Start or replace both managed teammates from their lead pane",
+        usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
         description="Start or replace teammates in place. A project profile runs its shell command in the saved "
                     "project directory, so use profiles only in projects you trust.",
     )
     reset_team.add_argument(
-        "--profile", required=True, metavar="NAME",
+        "--profile", required=True, metavar="PROFILE",
         help="Run this teammate profile from the saved project's .workmux/config.toml",
     )
-    reset_team.add_argument("pi_options", nargs=argparse.REMAINDER, metavar="-- PI_ARG ...",
-                            help="Arguments after -- for both teammates; profiles forward them with \"$@\"")
+    reset_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments,
+                            metavar="NAME [-- PI_ARG ...]",
+                            help="Default fresh teammate session name; Pi args go to both teammates")
     launch_team = teams.add_parser("launch", help="Run a built-in Pi launcher in the current pane")
     launchers = launch_team.add_subparsers(dest="backend", required=True)
     bwrap = launchers.add_parser("bwrap", help="Launch Pi with Bubblewrap filesystem write guardrails on Linux")
@@ -113,7 +148,9 @@ def parser() -> argparse.ArgumentParser:
                     "PID discovery requires the Workmux Pi extension.",
     )
     team_status.add_argument("--json", action="store_true", help="Print a complete teammate Pi PID pair or null")
-    add_pane(team_status)
+    team_target = team_status.add_mutually_exclusive_group()
+    add_pane(team_target)
+    team_target.add_argument("--window", metavar="ID", help="Stable tmux window ID (for example, @12)")
     add_pane(teams.add_parser("refresh", help="Publish tmux format variables for an existing team"))
     add_pane(teams.add_parser("clear", help="Forget a team without closing any pane"))
 
@@ -247,9 +284,6 @@ def main(argv: list[str] | None = None) -> int:
         current_socket = current_tmux[0]
         socket = tmux_socket(args.server, args.socket)
         if args.command == "team" and args.action in ("new", "reset"):
-            if args.pi_options and args.pi_options[0] != "--":
-                arguments.error(f"unrecognized arguments: {' '.join(args.pi_options)} (put Pi arguments after --)")
-            pi_args = tuple(args.pi_options[1:])
             origin = "the lead pane" if args.action == "reset" else "a workmux pane"
             source = os.environ.get("TMUX_PANE", "")
             if (len(current_tmux) != 3 or not os.path.isabs(current_socket) or
@@ -322,15 +356,19 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "tab":
             print(tmux.new_tab(require_pane(args), args.name))
         elif args.command == "team":
-            from .teams import clear_team, new_team, refresh_team, reset_team, team_status
+            from .teams import TeamRegistrationError, clear_team, new_team, refresh_team, reset_team, team_status
             if args.action == "new":
-                pid = new_team(tmux, source, profile=args.profile, wait_for_pid=args.wait_for_pid, pi_args=pi_args)
-                if pid is not None:
-                    print(pid)
+                try:
+                    handle = new_team(tmux, source, args.name, profile=args.profile, pi_args=args.pi_args)
+                except TeamRegistrationError as error:
+                    print(json.dumps(vars(error.handle)), flush=True)
+                    raise
+                print(json.dumps(vars(handle)))
             elif args.action == "reset":
-                print(reset_team(tmux, source, args.profile, pi_args=pi_args))
+                print(reset_team(tmux, source, args.profile, args.name, pi_args=args.pi_args))
             elif args.action == "status":
-                print(team_status(tmux, require_pane(args), as_json=args.json))
+                pane = require_pane(args) if args.window is None else None
+                print(team_status(tmux, pane, window=args.window, as_json=args.json))
             elif args.action == "refresh":
                 refresh_team(tmux, require_pane(args))
             else:

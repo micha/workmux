@@ -4,8 +4,8 @@ Status: implemented. Managed mode is opt-in through project profiles in
 `.workmux/config.toml` and does not add a Peloton dependency.
 
 See the README for current usage. This document records the original design,
-implementation constraints, and feasibility probes. The original role names
-and JSON keys used below predate the lead and teammate naming.
+implementation constraints, and feasibility probes. The CLI examples and
+behavior, role names, and JSON keys below describe the original interface.
 
 ## Goal
 
