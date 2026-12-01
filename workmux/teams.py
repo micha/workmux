@@ -18,7 +18,8 @@ from uuid import uuid4
 
 from .core import TMUX_EXECUTABLE, Tmux, WorkmuxError, quote_tmux
 from .layouts import split_sizes
-from .team_worker import EXPECTED, LEADER, OWNER, REFUSED, REGISTRATION, SPAWN, START, process_details, process_stat
+from .team_worker import (EXPECTED, LEADER, MOUNTS, OWNER, REFUSED, REGISTRATION, SPAWN, START,
+                          process_details, process_stat)
 
 
 _OPTION = "@workmux-team"
@@ -33,7 +34,6 @@ _STATE = "@workmux_team_generation"
 _LAUNCH_ID = "WORKMUX_TEAM_LAUNCH_ID"
 _ROLE = "WORKMUX_TEAM_ROLE"
 _PROFILE = "@workmux_team_profile"
-_WRITABLE = "@workmux_team_writable"
 _CONFIG = ".workmux/config.toml"
 _ID = r"[0-9a-f]{32}"
 _NUMBER = r"[0-9]+"
@@ -356,7 +356,7 @@ class _Pane:
     remain: str
     command: str
     profile: str
-    writable: str
+    mounts: str
 
     @property
     def launch(self) -> str:
@@ -369,7 +369,7 @@ class _Pane:
 
 _FIELDS = ("pane_id", "@workspace-sidebar", "pane_dead", "pane_pid", "pane_dead_time", "pane_dead_status",
            "pane_dead_signal", OWNER, LEADER, START, EXPECTED, REGISTRATION, "remain-on-exit",
-           "s/[\t\r\n]/ /:pane_start_command", f"s/[\t\r\n]/ /:{_PROFILE}", f"s/[\t\r\n]/ /:{_WRITABLE}")
+           "s/[\t\r\n]/ /:pane_start_command", f"s/[\t\r\n]/ /:{_PROFILE}", f"s/[\t\r\n]/ /:{MOUNTS}")
 
 
 def _var(key: str) -> str:
@@ -625,7 +625,7 @@ def _stamp(pane: str, owner: str, expected: str, profile: str | None = None) -> 
             "set-option", "-pF", "-t", pane, LEADER, "#{pane_pid}", ";", *_set(pane, START, ""), ";",
             *_set(pane, EXPECTED, expected), ";", *_set(pane, REGISTRATION, ""), ";",
             *_set(pane, _PROFILE, json.dumps(profile) if profile is not None else ""), ";",
-            "set-option", "-pqu", "-t", pane, _WRITABLE)
+            "set-option", "-pqu", "-t", pane, MOUNTS)
 
 
 def _respawn(tmux: Tmux, window: str, team: _Managed, pane: _Pane, operation: str,
@@ -809,7 +809,7 @@ def _clear_managed(tmux: Tmux, window: str, ids: list[str], team: _Managed,
         pane = panes.get(pane_id)
         if pane and not _owner_error(pane, team, require_remain=False):
             commands = []
-            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START, _PROFILE, _WRITABLE]
+            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START, _PROFILE, MOUNTS]
             if pane.remain == "on":
                 options.append("remain-on-exit")
             for option in options:
@@ -937,11 +937,14 @@ def team_status(tmux: Tmux, source: str | None = None, *, window: str | None = N
                     selected = json.loads(pane.profile)
                     if isinstance(selected, str):
                         details.append("profile " + json.dumps(selected))
-                if pane.dead == "0" and pane.writable:
-                    with suppress(ValueError):
-                        paths = json.loads(pane.writable)
-                        if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
-                            details.append("writable: " + (", ".join(map(json.dumps, paths)) or "none"))
+            if pane.dead == "0" and pane.mounts:
+                with suppress(ValueError):
+                    mounts = json.loads(pane.mounts)
+                    if isinstance(mounts, dict):
+                        for mode in ("read-only", "read-write"):
+                            paths = mounts.get(mode)
+                            if isinstance(paths, list) and paths and all(isinstance(path, str) for path in paths):
+                                details.append(f"{mode}: " + ", ".join(map(json.dumps, paths)))
         status = " (" + "; ".join(details) + ")" if details else ""
         rows.append(f"{role}\t{pane_id}" + status)
     if managed and not pair and not (state and state.reserved):

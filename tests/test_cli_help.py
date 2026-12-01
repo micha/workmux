@@ -97,8 +97,8 @@ class CliHelpTests(unittest.TestCase):
 
     def test_bwrap_help_explains_requirements_and_guardrail_limit(self):
         help_text = self.help_text("team", "launch", "bwrap")
-        self.assert_mentions(help_text, "Linux", "Bubblewrap 0.11", "user namespaces", "read-only",
-                             "--read-write", "no unrestricted fallback", "-- PI_ARG")
+        self.assert_mentions(help_text, "Linux", "user namespaces", "no filesystem restrictions by default",
+                             "--read-only=.", "--read-write", "does not fall back to plain Pi", "-- PI_ARG")
         self.assertRegex(help_text, r"not (?:a security boundary|security isolation)")
 
     def test_pi_reload_leaf_explains_server_wide_scope_and_acknowledgment(self):

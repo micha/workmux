@@ -19,6 +19,7 @@ LEADER = "@workmux_team_leader"
 START = "@workmux_team_start"
 EXPECTED = "@workmux_team_expected_launch"
 REGISTRATION = "@workmux_team_registration"
+MOUNTS = "@workmux_team_mounts"
 SPAWN = "WORKMUX_TEAM_SPAWN"
 REFUSED = 125
 

@@ -554,7 +554,7 @@ workers. For the build phase, run
 `workmux team reset --profile build 'Implement startup checks'` to replace
 both workers without renaming the tab or restarting the lead.
 `workmux team status` shows the reserved panes or their profiles and any
-writable paths reported by the launcher. `status --json` returns `null` until
+explicit mount rules reported by the launcher. `status --json` returns `null` until
 both workers register, then returns their Pi PID pair. Successful reset prints
 the new pair in the same format.
 
@@ -586,19 +586,22 @@ installed Pi extension, and PIDs visible to Workmux. Workmux sets
 each Pi launch.
 
 **Bubblewrap filesystem guardrail.** `team launch bwrap` starts Pi in the
-current pane and requires Bubblewrap 0.11 or newer and working Linux user
-namespaces. The project is read-only unless you grant writes. Use repeatable
-`--read-only` and `--read-write` flags for existing paths, relative to the
-project root or absolute. A child mount can override its parent, so the design
-worker above can write to `notes/` but not `src/`. To make the whole project
-writable, use `--read-write=.` without `--read-only=.`. To pass arguments to Pi, put
-them after `--`, for example `-- --append-system-prompt 'Record design notes in notes/'`.
+current pane and requires `pi` and `bwrap` on `PATH` and working Linux user
+namespaces. By default it shares the host filesystem without making any path
+read-only, and uses the normal Pi settings and session storage. Use the repeatable
+`--read-only` and `--read-write` flags to override specific paths. Paths must
+be existing files or directories other than `/`; relative paths are resolved
+from the current directory, and symlinks are resolved to their targets.
 
-The guardrail is for accidental edits, **not security isolation**. Pi gets
-private temporary state (with a copy-on-write view of its agent configuration),
-but keeps network access, tmux and Peloton access, and host-visible PIDs. Tools
-and packages outside the paths available in Bubblewrap may need explicit
-read-only mounts. A launch failure never falls back to unrestricted Pi.
+A child mount can override its parent, so `--read-only=. --read-write=notes/`
+protects the design worker's project except for `notes/`. Paths outside the
+project retain normal host access. `--read-write` does not grant permissions
+the user doesn't already have. Pass Pi arguments after `--`, for example
+`-- --append-system-prompt 'Record design notes in notes/'`.
+
+The guardrail is for accidental edits, **not security isolation**. Pi keeps
+network, tmux, and Peloton access and host-visible PIDs. A launch failure
+never falls back to running Pi without Bubblewrap.
 
 A failed reset prints diagnostics without publishing a partial pair. Workmux
 can check that the profile exists before stopping workers, but cannot predict

@@ -950,7 +950,8 @@ pane = os.environ['TMUX_PANE']
 launch = os.environ['WORKMUX_TEAM_LAUNCH_ID']
 command = ['tmux', '-S', os.environ['TMUX'].rsplit(',', 2)[0], 'set-option', '-p', '-t', pane]
 if profile == 'design':
-    subprocess.run([*command, '@workmux_team_writable', '["notes/with space"]'], check=True)
+    mounts = {'read-only': [os.getcwd()], 'read-write': ['notes/with space']}
+    subprocess.run([*command, '@workmux_team_mounts', json.dumps(mounts)], check=True)
 subprocess.run([*command, '@workmux_team_registration', f'{launch}:{os.getpid()}'], check=True)
 signal.pause()
 ''')
@@ -1002,7 +1003,8 @@ signal.pause()
             self.assertEqual(read_report(role, 'design'), [pair[role], expected_args, str(cwd)])
         status = cli(master.id, 'status')
         self.assertEqual(status.count('profile "design"'), 2)
-        self.assertEqual(status.count('writable: "notes/with space"'), 2)
+        self.assertEqual(status.count('read-only: ' + json.dumps(str(cwd))), 2)
+        self.assertEqual(status.count('read-write: "notes/with space"'), 2)
         self.assertIn(json.dumps(str(config)), status)
 
         # A bwrap lead may be unable to read siblings' /proc environments.
@@ -1036,7 +1038,9 @@ signal.pause()
         self.assertTrue(set(pair.values()).isdisjoint(new_pair.values()))
         for role, pid in new_pair.items():
             self.assertEqual(read_report(role, 'build'), [pid, [*profile_args, '-r'], str(cwd)])
-        self.assertNotIn('writable:', cli(master.id, 'status'))
+        status = cli(master.id, 'status')
+        self.assertNotIn('read-only:', status)
+        self.assertNotIn('read-write:', status)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), 'Task title')
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', fmt), layout)
         self.assertEqual(int(self.tmux.run('display-message', '-p', '-t', master.id, '#{pane_pid}')), master_pid)

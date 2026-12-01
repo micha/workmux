@@ -2,6 +2,8 @@
 
 ## Scope and documentation
 
+- Workmux is experimental and unreleased. Change its interfaces and metadata
+  directly when needed; do not add compatibility modes or migrations.
 - Keep workmux independent of neighboring repositories, machine-specific paths,
   existing user configuration, and any particular terminal or package manager.
 - `README.md` is for people using workmux: installation, workflows, examples,
@@ -56,7 +58,8 @@
   assignments must not stop any process. `workmux/team_worker.py` records the
   pane leader's process incarnation and execs its launch command.
   `workmux/team_launch.py` implements the optional Bubblewrap filesystem
-  guardrail, not a security boundary; do not fall back to unguarded Pi.
+  guardrail, not a security boundary. Preserve host filesystem access and Pi
+  state except for explicit mount rules; never fall back to plain Pi on failure.
 - `workmux/pi_reload.py`: one-shot requests to registered Pi runtimes using
   pane-scoped tmux options and a `wait-for` wakeup, never terminal input.
 - `workmux/agent_hooks.py`: best-effort Codex/Claude command-hook handling. Keep

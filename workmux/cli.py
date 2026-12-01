@@ -231,21 +231,20 @@ def parser() -> argparse.ArgumentParser:
         usage="%(prog)s [-h] [--read-only PATH] [--read-write PATH] [-- PI_ARG ...]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Run Pi here with the current directory as a read-only project by default.\n"
-            "Requires pi and Bubblewrap 0.11+ on PATH and working Linux user namespaces.\n"
-            "This is a filesystem guardrail, not security isolation: it retains network\n"
-            "access and can retain tmux and messaging access. There is no unrestricted\n"
-            "fallback. Omit --server and --socket."
+            "Run Pi here with no filesystem restrictions by default.\n"
+            "Requires pi and bwrap on PATH and working Linux user namespaces.\n"
+            "Mount flags are filesystem guardrails, not security isolation. A failure\n"
+            "does not fall back to plain Pi. Omit --server and --socket."
         ),
         epilog=(
             "Example (notes/ must already exist):\n"
-            "  workmux team launch bwrap --read-write=notes/ -- --name 'Design review'"
+            "  workmux team launch bwrap --read-only=. --read-write=notes/ -- --name 'Design review'"
         ),
     )
     bwrap.add_argument("--read-only", action="append", default=[], metavar="PATH",
-                       help="Expose an existing host path read-only (repeatable)").completer = completion.directories
+                       help="Make an existing path read-only (repeatable)").completer = completion.directories
     bwrap.add_argument("--read-write", action="append", default=[], metavar="PATH",
-                       help="Allow writes to an existing host path (repeatable)").completer = completion.directories
+                       help="Keep an existing path writable within a read-only mount (repeatable)").completer = completion.directories
     bwrap.add_argument("pi_options", nargs=argparse.REMAINDER, metavar="-- PI_ARG ...",
                        help="Arguments to pass to interactive Pi after --")
     team_status = teams.add_parser(
