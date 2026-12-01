@@ -130,28 +130,20 @@ def parser() -> argparse.ArgumentParser:
         "team", help="Launch and manage a three-pane Pi team",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Launch and hand off a task:\n"
-            "  1. In a Workmux workspace pane with the Workmux Pi extension installed,\n"
-            "     prepare a brief (objective, constraints, done criteria) and run:\n"
-            "       workmux team new 'Review parser'\n"
-            "     Save the JSON handle (set WINDOW_ID to its window_id, e.g. @42) and\n"
-            "     save the launching server's socket path as SOCKET. From that pane:\n"
+            "Quick start (from a Workmux workspace pane):\n"
+            "  1. Launch: workmux team new 'Review parser'\n"
+            "     Save the JSON handle's window_id as WINDOW_ID for status and cleanup.\n"
+            "     It is valid only on the launching tmux server. Save its socket path:\n"
             "       SOCKET=$(tmux display-message -p '#{socket_path}')\n"
-            "  2. Workmux does not send the brief. Use your messaging tool (e.g. Peloton\n"
-            "     peer_send) with the numeric lead_pid, or open lead_pane_id in the\n"
-            "     team tab and give the brief directly. Ask for an acknowledgment;\n"
-            "     registration is not delivery.\n"
-            "  3. If registration or delivery times out, don't guess a PID, launch a\n"
-            "     duplicate, or close the tab. Inspect the team with text status:\n"
-            "       workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
-            "\n"
-            "Manual cleanup:\n"
-            "  workmux team kill closes the window containing the calling pane.\n"
-            "  To target the launched tab by ID, use the same tmux server:\n"
-            "    workmux --socket \"$SOCKET\" team kill --window \"$WINDOW_ID\"\n"
-            "  This closes all panes and removes the window from all linked sessions.\n"
-            "  team clear forgets assignments; it does not close or stop anything.\n"
-            "  In a plain team, Pi panes exit independently; a sidebar-only tab closes."
+            "  2. Send a brief (objective, constraints, done criteria) to lead_pid with\n"
+            "     your messaging tool (e.g. peer_send), or give it in lead_pane_id.\n"
+            "     Ask once for acknowledgment; registration is not delivery.\n"
+            "  3. Inspect: workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
+            "     If registration or delivery times out, inspect the tab before relaunching.\n"
+            "  4. Close when done:\n"
+            "       workmux --socket \"$SOCKET\" team kill --window \"$WINDOW_ID\"\n"
+            "     Closes all panes and removes the window from all linked sessions.\n"
+            "     team clear forgets assignments; it does not close or stop anything."
         ),
     )
     teams = team.add_subparsers(dest="action", required=True)
@@ -160,35 +152,31 @@ def parser() -> argparse.ArgumentParser:
         usage="%(prog)s [-h] [--profile PROFILE] NAME [-- PI_ARG ...]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Run from a pane in a Workmux workspace on its current server; omit\n"
-            "--server and --socket. Start a background tab after the calling tab\n"
-            "without changing its focus or layout. Plain teams start lead and both\n"
-            "teammates immediately (pi on PATH). They share files, not chat history.\n"
-            "PID registration requires the Workmux Pi extension and tmux on PATH\n"
-            "at interactive Pi startup. Use workmux install to check plugin status;\n"
-            "workmux install pi writes to Pi's personal config (if authorized).\n"
+            "From a pane in a Workmux workspace, create a background tab after the\n"
+            "calling tab without switching. Omit --server and --socket.\n"
             "\n"
-            "On success, stdout contains one JSON object, for example:\n"
+            "Output: one JSON handle on stdout after setup, for example:\n"
             '  {"window_id":"@42","lead_pane_id":"%76","lead_pid":174}\n'
-            "The lead_pid is a Pi process ID, not a pane ID or a delivery receipt.\n"
-            "Success does not require the teammates to have registered yet.\n"
-            "If registration fails after setup, the tab stays open; stdout contains\n"
-            "the handle with lead_pid null, stderr has a diagnostic, and exit is\n"
-            "nonzero. Earlier errors may produce no handle. Save any handle and use\n"
-            "text status to inspect the existing tab before retrying.\n"
-            "See workmux team --help for handoff and cleanup."
+            "lead_pid is the lead's Pi process ID. Success does not imply message\n"
+            "delivery or teammate registration. See workmux team --help for handoff.\n"
+            "\n"
+            "If lead registration fails, the tab stays open. The handle has lead_pid\n"
+            "set to null, stderr has a diagnostic, and exit is nonzero. Inspect the\n"
+            "saved window_id with team status before retrying. Earlier errors may\n"
+            "produce no handle.\n"
+            "\n"
+            "Plain teams start all three Pi panes (pi on PATH). Registration requires\n"
+            "the Workmux Pi extension and tmux on PATH at interactive Pi startup."
         ),
         epilog=(
-            "Put Workmux options before NAME and Pi arguments after --, e.g.:\n"
+            "Examples (Workmux options before NAME, Pi arguments after --):\n"
             "  workmux team new 'Review parser' -- --name 'Parser review lead'\n"
-            "An explicit Pi name or a resume option bypasses default naming for the\n"
-            "lead. Fresh plain teammate sessions use NAME-teammate1 and NAME-teammate2.\n"
-            "Profile example in the current directory's .workmux/config.toml:\n"
-            "  [team.profiles.lead]\n"
-            "  command = 'exec pi \"$@\"'\n"
-            "A profile runs trusted shell code in the saved directory; forward \"$@\"\n"
-            "to pass Pi args. This mode requires Linux with /proc and pidfd support.\n"
             "  workmux team new --profile lead 'Review parser'\n"
+            "\n"
+            "Fresh plain teammates use NAME-teammate1 and NAME-teammate2. An explicit\n"
+            "Pi name or resume option bypasses default lead naming.\n"
+            "Profiles require Linux with /proc and pidfd. The profile command must\n"
+            "forward \"$@\" to pass Pi arguments. See the README for profile setup.\n"
             "From the lead, use team reset to start the reserved teammates."
         ),
     )
@@ -203,18 +191,19 @@ def parser() -> argparse.ArgumentParser:
         usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Run from the original lead pane of a team created with team new --profile\n"
-            "on its current server; omit --server and --socket. Requires Linux with\n"
-            "/proc and pidfd support. The first reset starts both reserved teammates;\n"
-            "later resets stop and replace both. The lead and tab title stay unchanged.\n"
-            "Workers need the Workmux Pi extension and tmux on PATH at Pi startup.\n"
+            "From the original lead pane of a team created with team new --profile,\n"
+            "start both reserved teammates or stop and replace both existing ones.\n"
+            "The lead and tab title stay unchanged. Omit --server and --socket.\n"
             "\n"
-            "On success, stdout contains the new registered teammate PID pair as JSON:\n"
+            "Output on success: the new registered teammate PID pair as JSON on stdout.\n"
             '  {"teammate 1":172,"teammate 2":173}\n'
-            "Failure is nonzero with a diagnostic on stderr and no partial pair. It\n"
-            "can occur after workers have been stopped or replaced. Inspect worker\n"
-            "panes and fix the cause before retrying; missing or repurposed panes\n"
-            "are not replaced. Use team status to inspect the current assignments."
+            "On failure, exit nonzero with a diagnostic on stderr and no partial pair.\n"
+            "Workers may already have been stopped or replaced. Inspect worker panes\n"
+            "and team status before retrying. Missing or repurposed panes are not\n"
+            "replaced.\n"
+            "\n"
+            "Requires Linux with /proc and pidfd. Workers need the Workmux Pi extension\n"
+            "and tmux on PATH at Pi startup."
         ),
         epilog=(
             "Use only trusted profiles: the shell command runs in the project directory\n"
@@ -263,22 +252,20 @@ def parser() -> argparse.ArgumentParser:
         "status", help="Show team roles and registered Pi PIDs",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Read-only. Text shows assigned roles and pane IDs, including the lead's\n"
-            "Pi PID when registered. It does not list unassigned panes. PID discovery\n"
-            "requires the Workmux Pi extension at startup. An invalid, missing, or\n"
-            "non-team target is an error (nonzero, not JSON null)."
-        ),
-        epilog=(
-            "On the same server, query from outside the team with:\n"
-            "  workmux team status --window @42\n"
-            "--json prints only the complete live registered teammate pair, e.g.:\n"
+            "Read-only. Text lists assigned panes, their roles, and any registered Pi\n"
+            "PIDs, including the lead's. Registration needs the Workmux Pi extension.\n"
+            "\n"
+            "--json prints only the complete live registered teammate PID pair,\n"
+            "never the lead PID:\n"
             '  {"teammate 1":172,"teammate 2":173}\n'
-            "JSON null means there is no such pair, not that no workers run."
+            "null means no such pair is available, not that no workers are running.\n"
+            "An invalid, missing, or non-team target exits nonzero, not with JSON null."
         ),
+        epilog="From another tab on the same server: workmux team status --window @42",
     )
     team_status.add_argument(
         "--json", action="store_true",
-        help="Print only the teammate PID pair or null; no lead PID",
+        help="Print JSON instead of text",
     )
     team_target = team_status.add_mutually_exclusive_group()
     add_pane(team_target)
@@ -286,8 +273,8 @@ def parser() -> argparse.ArgumentParser:
     team_kill = teams.add_parser(
         "kill", help="Close a tmux window and all its panes",
         description="Run tmux kill-window on the selected window, removing it from all linked sessions. "
-                    "No team metadata is required and there is no confirmation. Without --window, close the window "
-                    "containing $TMUX_PANE on the current server.",
+                    "Without --window, close the window containing $TMUX_PANE on the current server. "
+                    "No team metadata is required. Success is silent.",
     )
     team_kill.add_argument(
         "--window", metavar="ID",
@@ -301,7 +288,7 @@ def parser() -> argparse.ArgumentParser:
         "clear", help="Forget a team without stopping it",
         description="Remove team assignments and management metadata for the source pane's window. "
                     "This does not close any pane or stop any process, and the team can no longer be queried or reset. "
-                    "For manual teardown, see workmux team --help.",
+                    "Use workmux team kill to close the window.",
     ))
 
     split = commands.add_parser(

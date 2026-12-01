@@ -48,13 +48,15 @@ class CliHelpTests(unittest.TestCase):
 
     def test_team_guide_separates_timeout_recovery_from_teardown(self):
         guide = self.help_text("team")
-        handoff, _, cleanup = guide.partition("Manual cleanup")
+        handoff, _, cleanup = guide.partition("Close when done:")
         status = 'workmux --socket "$SOCKET" team status --window "$WINDOW_ID"'
-        self.assert_mentions(handoff, "window_id", "lead_pid", "acknowledgment", "times out", "duplicate", status)
+        self.assert_mentions(handoff, "window_id", "valid only on the launching tmux server", "lead_pid",
+                             "lead_pane_id", "Ask once for acknowledgment; registration is not delivery",
+                             "inspect the tab before relaunching", status)
+        self.assertLess(handoff.index("workmux team new 'Review parser'"), handoff.index(status))
         self.assertNotIn("team kill", handoff)
-        self.assert_mentions(cleanup, "workmux team kill closes the window containing the calling pane",
-                             'workmux --socket "$SOCKET" team kill --window "$WINDOW_ID"',
-                             "closes all panes", "removes the window from all linked sessions",
+        self.assert_mentions(cleanup, 'workmux --socket "$SOCKET" team kill --window "$WINDOW_ID"',
+                             "Closes all panes", "removes the window from all linked sessions",
                              "team clear", "does not close or stop anything")
         for preflight in ("team status", "list-panes", "list-windows", "Only if authorized"):
             with self.subTest(preflight=preflight):
@@ -64,13 +66,18 @@ class CliHelpTests(unittest.TestCase):
         help_text = self.help_text("team", "new")
         self.assert_mentions(help_text, "pane in a Workmux workspace", "pi on PATH", "Workmux Pi extension",
                              "startup", "stdout", '"window_id"', '"lead_pane_id"', '"lead_pid"',
-                             "null", "nonzero", "stderr", "tab stays open",
-                             "NAME-teammate1", "NAME-teammate2")
+                             "null", "nonzero", "stderr", "tab stays open", "team status before retrying",
+                             "NAME-teammate1", "NAME-teammate2", "Linux with /proc and pidfd",
+                             'forward "$@"', "workmux team new --profile lead 'Review parser'")
+        self.assertLess(help_text.index("Output:"), help_text.index("Examples"))
+        self.assertNotIn("[team.profiles.", help_text)
 
     def test_team_status_help_distinguishes_lead_lookup_from_teammate_json(self):
         help_text = self.help_text("team", "status")
-        self.assert_mentions(help_text, "Read-only", "--window", "%42", "no lead PID", '"teammate 1"',
-                             '"teammate 2"', "nonzero, not JSON null", "complete live registered teammate pair")
+        self.assert_mentions(help_text, "Read-only", "--window", "%42", "never the lead PID", '"teammate 1"',
+                             '"teammate 2"', "complete live registered teammate PID pair",
+                             "null means no such pair is available, not that no workers are running",
+                             "exits nonzero, not with JSON null")
 
     def test_team_reset_help_explains_scope_and_output(self):
         help_text = self.help_text("team", "reset")
@@ -81,7 +88,7 @@ class CliHelpTests(unittest.TestCase):
     def test_team_kill_help_explains_targeting_and_native_teardown(self):
         help_text = self.help_text("team", "kill")
         self.assert_mentions(help_text, "kill-window", "--window", "$TMUX_PANE", "--server", "--socket",
-                             "linked sessions", "No team metadata is required")
+                             "linked sessions", "No team metadata is required", "Success is silent")
 
     def test_team_clear_help_distinguishes_clear_from_teardown(self):
         help_text = self.help_text("team", "clear")

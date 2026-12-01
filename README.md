@@ -504,8 +504,8 @@ before a pair is available.
    Use a short, recognizable task name when creating the team.
 2. Keep the returned `window_id`. Use `lead_pid` to send the brief with your
    configured messaging tool (for example, `peer_send` from Peloton), or
-   select the team tab and give it to the lead directly. Ask the lead to
-   acknowledge receipt: Pi registration is not proof of message delivery or
+   select the team tab and give it to the lead directly. Ask once for an
+   acknowledgment: Pi registration is not proof of message delivery or
    messaging readiness. Workmux supplies the role guidance, not the messaging
    tool, and does not enforce a communication route.
 3. If registration or delivery times out, inspect the existing tab with
@@ -522,7 +522,7 @@ before a pair is available.
 Without `--window`, `workmux team kill` closes the window containing the
 calling pane. Pass a stable window ID when running outside tmux or using
 `--server` or `--socket`. Like tmux `kill-window`, it closes all panes and
-removes the window from all linked sessions.
+removes the window from all linked sessions. Success is silent.
 
 A plain team tab also closes automatically after its last Pi pane exits;
 exiting the lead alone does not close the others. `workmux team clear`
