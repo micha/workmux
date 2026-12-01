@@ -951,6 +951,19 @@ def team_status(tmux: Tmux, source: str | None = None, *, window: str | None = N
     return "\n".join(rows)
 
 
+def kill_team(tmux: Tmux, source: str | None = None, *, window: str | None = None) -> None:
+    if window is not None:
+        if not re.fullmatch(r"@[0-9]+", window):
+            raise WorkmuxError("Pass a stable tmux window ID (for example, @12) to --window.")
+        target = window
+    else:
+        if source is None or not re.fullmatch(r"%[0-9]+", source):
+            raise WorkmuxError("Set a valid TMUX_PANE by running inside tmux, or pass --window ID.")
+        target = source
+    # tmux resolves a %pane ID to its containing window at execution time.
+    tmux.run("kill-window", "-t", target)
+
+
 def refresh_team(tmux: Tmux, source: str) -> None:
     window = _window(tmux, source)
     ids, _, legacy_name = _team(tmux, window)

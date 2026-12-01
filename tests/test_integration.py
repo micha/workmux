@@ -440,6 +440,86 @@ IFS= read -r input
         self.assertEqual(self.tmux.run("show-options", "-gwv", "remain-on-exit"), "on")
         self.assertEqual(self.tmux.run("list-panes", "-t", caller.window, "-F", fmt), original)
 
+    def test_team_kill_uses_calling_panes_window_even_when_it_is_not_active(self):
+        session = self.tmux.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'ordinary')
+        keep = self.tmux.pane(session + ':')
+        window = self.tmux.run('new-window', '-dP', '-F', '#{window_id}', '-t', session + ':')
+        first = self.tmux.pane(window).id
+        second = self.tmux.run('split-window', '-dP', '-F', '#{pane_id}', '-t', first)
+        self.assertEqual(self.tmux.pane(session + ':').id, keep.id)
+
+        result = self.team_cli(second, 'kill')
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertEqual(self.tmux.run('list-windows', '-a', '-F', '#{window_id}'), keep.window)
+        self.assertEqual(self.tmux.run('list-panes', '-a', '-F', '#{pane_id}'), keep.id)
+
+    def test_team_kill_by_stable_id_removes_all_links_regardless_of_metadata(self):
+        first = self.tmux.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'first')
+        second = self.tmux.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'second')
+        survivors = {self.tmux.pane(session + ':').window for session in (first, second)}
+        window = self.tmux.run('new-window', '-dP', '-F', '#{window_id}', '-t', first + ':', '-n', 'original')
+        self.tmux.run('set-option', '-w', '-t', window, '@workmux-team', 'not valid JSON', ';',
+                      'set-option', '-w', '-t', window, '@workmux_team_id', 'stale owner', ';',
+                      'rename-window', '-t', window, 'changed', ';',
+                      'move-window', '-d', '-s', window, '-t', first + ':9', ';',
+                      'link-window', '-d', '-s', window, '-t', second + ':')
+        self.assertEqual(self.tmux.run('list-windows', '-a', '-F', '#{window_id}').splitlines().count(window), 2)
+        env = {key: value for key, value in os.environ.items() if key not in ('TMUX', 'TMUX_PANE')}
+
+        result = subprocess.run(['workmux', '--socket', self.socket, 'team', 'kill', '--window', window],
+                                env=env, capture_output=True, text=True, timeout=5)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertEqual(set(self.tmux.run('list-windows', '-a', '-F', '#{window_id}').splitlines()), survivors)
+
+    def test_team_kill_stale_ids_do_not_fall_back_to_matching_window_names(self):
+        session = self.tmux.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'survivor')
+        keep = self.tmux.pane(session + ':')
+        value = self.tmux.run('display-message', '-p', '-t', keep.id, '#{pid},#{s/^\\$//:session_id}')
+        for absent in ('%98765', '@98765'):
+            with self.subTest(absent=absent):
+                self.tmux.run('rename-window', '-t', keep.window, absent)
+                command = ['workmux', 'team', 'kill']
+                env = dict(os.environ, TMUX=f'{self.socket},{value}', TMUX_PANE=keep.id)
+                if absent.startswith('%'):
+                    env['TMUX_PANE'] = absent
+                else:
+                    command.extend(['--window', absent])
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(absent, result.stderr)
+                self.assertEqual(self.tmux.run('list-windows', '-a', '-F', '#{window_id}'), keep.window)
+                self.assertEqual(self.tmux.pane(keep.id).window, keep.window)
+
+    def test_team_kill_does_not_inherit_a_pane_when_selecting_another_server(self):
+        session = self.tmux.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'current')
+        keep = self.tmux.pane(session + ':')
+        other_socket = str(Path(self.temporary.name) / 'other socket')
+        other = Tmux(socket=other_socket)
+        other_session = other.run('new-session', '-dP', '-F', '#{session_id}', '-s', 'other')
+        try:
+            duplicate = other.pane(other_session + ':')
+            self.assertEqual((duplicate.id, duplicate.window), (keep.id, keep.window))
+            spare = other.run('new-window', '-dP', '-F', '#{window_id}', '-t', other_session + ':')
+            value = self.tmux.run('display-message', '-p', '-t', keep.id, '#{pid},#{s/^\\$//:session_id}')
+            env = dict(os.environ, TMUX=f'{self.socket},{value}', TMUX_PANE=keep.id)
+            command = ['workmux', '--socket', other_socket, 'team', 'kill']
+
+            inherited = subprocess.run(command, env=env, capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(inherited.returncode, 0)
+            self.assertIn('--window', inherited.stderr)
+            self.assertEqual(other.pane(duplicate.id).window, duplicate.window)
+
+            explicit = subprocess.run([*command, '--window', duplicate.window], env=env, capture_output=True,
+                                      text=True, timeout=5)
+            self.assertEqual((explicit.returncode, explicit.stdout, explicit.stderr), (0, '', ''))
+            self.assertEqual(other.run('list-windows', '-a', '-F', '#{window_id}'), spare)
+            self.assertEqual(self.tmux.run('list-windows', '-a', '-F', '#{window_id}'), keep.window)
+        finally:
+            other.run('kill-server', missing_ok=True)
+
     def registering_team_pi(self):
         root = Path(self.temporary.name)
         executable = self.fake_team_pi()

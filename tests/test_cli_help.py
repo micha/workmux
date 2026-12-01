@@ -47,9 +47,14 @@ class CliHelpTests(unittest.TestCase):
         handoff, _, cleanup = guide.partition("Manual cleanup")
         status = 'workmux --socket "$SOCKET" team status --window "$WINDOW_ID"'
         self.assert_mentions(handoff, "window_id", "lead_pid", "acknowledgment", "times out", "duplicate", status)
-        self.assertNotIn("kill-window", handoff)
-        self.assert_mentions(cleanup, "lead_pane_id", 'tmux -S "$SOCKET" list-panes -t "$WINDOW_ID"',
-                             'tmux -S "$SOCKET" kill-window -t "$WINDOW_ID"', "linked sessions", "authorized")
+        self.assertNotIn("team kill", handoff)
+        self.assert_mentions(cleanup, "workmux team kill closes the window containing the calling pane",
+                             'workmux --socket "$SOCKET" team kill --window "$WINDOW_ID"',
+                             "closes all panes", "removes the window from all linked sessions",
+                             "team clear", "does not close or stop anything")
+        for preflight in ("team status", "list-panes", "list-windows", "Only if authorized"):
+            with self.subTest(preflight=preflight):
+                self.assertNotIn(preflight, cleanup)
 
     def test_team_new_help_explains_prerequisites_and_failed_registration(self):
         help_text = self.help_text("team", "new")
@@ -68,6 +73,11 @@ class CliHelpTests(unittest.TestCase):
         self.assert_mentions(help_text, "original lead pane", "Linux", "pidfd", "--profile", "phase name",
                              "stop and replace both", "JSON", '"teammate 1"', '"teammate 2"', "no partial pair",
                              "NAME-teammate1", "NAME-teammate2")
+
+    def test_team_kill_help_explains_targeting_and_native_teardown(self):
+        help_text = self.help_text("team", "kill")
+        self.assert_mentions(help_text, "kill-window", "--window", "$TMUX_PANE", "--server", "--socket",
+                             "linked sessions", "No team metadata is required")
 
     def test_team_clear_help_distinguishes_clear_from_teardown(self):
         help_text = self.help_text("team", "clear")

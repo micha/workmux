@@ -57,11 +57,13 @@ class BashCompletionTests(unittest.TestCase):
         return {value.removesuffix(" ") for value in result.stdout.split("\0") if value}
 
     def test_commands_options_choices_and_directories(self):
-        self.assertEqual(self.complete("workmux team "), {"new", "reset", "launch", "status", "refresh", "clear"})
+        self.assertEqual(self.complete("workmux team "),
+                         {"new", "reset", "launch", "status", "kill", "refresh", "clear"})
         self.assertEqual(self.complete("workmux team launch "), {"bwrap"})
         self.assertEqual(self.complete("workmux team launch bwrap --read-"), {"--read-only", "--read-write"})
         self.assertEqual(self.complete("workmux team status --pa"), {"--pane"})
         self.assertEqual(self.complete("workmux team status --j"), {"--json"})
+        self.assertEqual(self.complete("workmux team kill --w"), {"--window"})
         self.assertEqual(self.complete("workmux team new --l"), set())
         self.assertEqual(self.complete("workmux team new --p"), {"--profile"})
         self.assertEqual(self.complete("workmux team reset --p"), {"--profile"})

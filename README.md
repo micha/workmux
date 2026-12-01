@@ -505,17 +505,18 @@ before a pair is available.
 4. The lead coordinates work through the liaison. The teammates work as equals
    and cross-check one another's work. The lead raises questions or blockers
    with the assigner and sends back the pair's consolidated result.
-5. After the work is finished and reviewed, verify the saved window ID with
-   `workmux team status --window @42` on the same tmux server. Status only
-   shows assigned roles, so inspect the actual tab and its panes too: list
-   them with `tmux list-panes -t @42` and check what's running in them. Leave
-   the tab open if it contains unrelated work, is still needed for review,
-   or you're unsure. Otherwise, to stop the team, run `tmux kill-window -t @42`
-   with the verified ID from a pane on that server. From outside tmux,
-   explicitly select the same server with `tmux -S SOCKET` or `tmux -L NAME`.
-   A plain team tab also closes automatically after its last Pi pane exits;
-   exiting the lead alone does not stop the others. `workmux team clear`
-   forgets role assignments but does not close the tab or stop any process.
+5. Close the launched tab with `workmux team kill --window @42` on the same
+   tmux server. To select that server explicitly, run
+   `workmux --socket "$SOCKET" team kill --window @42`.
+
+Without `--window`, `workmux team kill` closes the window containing the
+calling pane. Pass a stable window ID when running outside tmux or using
+`--server` or `--socket`. Like tmux `kill-window`, it closes all panes and
+removes the window from all linked sessions.
+
+A plain team tab also closes automatically after its last Pi pane exits;
+exiting the lead alone does not close the others. `workmux team clear`
+forgets role assignments but does not close the tab or stop any process.
 
 For a short launcher guide, run `workmux team --help`.
 
@@ -596,8 +597,9 @@ the worker panes and retry with a corrected profile. Workmux refuses to replace
 missing or repurposed panes. Exited worker panes stay available for reset.
 Profile commands must not leave background jobs behind: Workmux checks that
 pane leaders and registered Pi processes exit, not that every descendant has
-stopped. Close the tab to end a managed team, or use `team clear` to forget its
-assignments without stopping any process.
+stopped. Close the tab (for example, with `workmux team kill`) to end a managed
+team, or use `workmux team clear` to forget its assignments without stopping
+any process.
 
 Teams created with the former standalone launcher are not migrated. Close
 those tabs and create teams using project profiles instead.

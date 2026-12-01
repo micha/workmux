@@ -128,8 +128,11 @@
   caller's focus, panes, or layout. Let tmux handle insertion and renumbering.
   On setup failure, roll back the new tab only if its remaining panes are
   still owned. Plain team panes close on exit; managed worker panes must
-  remain available for reset. Leave teardown to the caller's explicit native
-  tmux action; `team clear` must not stop processes.
+  remain available for reset. `team kill` invokes one native `kill-window`
+  with the current pane ID or an explicit stable window ID. Require a window
+  ID when selecting a server explicitly or running outside tmux. Do not check
+  team/workspace metadata or signal processes separately. `team clear` must not
+  stop processes.
 - Require a nonempty task name for a new team (tab title and default fresh
   lead Pi session name), and a nonempty phase name for a reset. Default
   teammate Pi session names to `NAME-teammate1` and `NAME-teammate2` using

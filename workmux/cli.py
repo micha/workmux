@@ -153,18 +153,11 @@ def parser() -> argparse.ArgumentParser:
             "     duplicate, or close the tab. Inspect the team with text status:\n"
             "       workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
             "\n"
-            "Manual cleanup (only after work and review are done):\n"
-            "  Window IDs are local to one running server. Recheck the team and tab\n"
-            "  on the saved SOCKET, not the default server:\n"
-            "    workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
-            "    tmux -S \"$SOCKET\" list-panes -t \"$WINDOW_ID\"\n"
-            "    tmux -S \"$SOCKET\" list-windows -a -F '#{session_name} #{window_id}'\n"
-            "  Confirm the team and lead_pane_id match the handle. Status only shows\n"
-            "  assigned roles: inspect what's running in every pane. Check whether\n"
-            "  the same window ID appears in multiple sessions (a linked window).\n"
-            "  Only if authorized to close the whole window in all linked sessions:\n"
-            "    tmux -S \"$SOCKET\" kill-window -t \"$WINDOW_ID\"\n"
-            "  Leave it open if there is unrelated work or you are unsure.\n"
+            "Manual cleanup:\n"
+            "  workmux team kill closes the window containing the calling pane.\n"
+            "  To target the launched tab by ID, use the same tmux server:\n"
+            "    workmux --socket \"$SOCKET\" team kill --window \"$WINDOW_ID\"\n"
+            "  This closes all panes and removes the window from all linked sessions.\n"
             "  team clear forgets assignments; it does not close or stop anything.\n"
             "  In a plain team, Pi panes exit independently; a sidebar-only tab closes."
         ),
@@ -298,6 +291,16 @@ def parser() -> argparse.ArgumentParser:
     team_target = team_status.add_mutually_exclusive_group()
     add_pane(team_target)
     team_target.add_argument("--window", metavar="ID", help="Stable window ID on this server (e.g. @12); no pane needed")
+    team_kill = teams.add_parser(
+        "kill", help="Close a tmux window and all its panes",
+        description="Run tmux kill-window on the selected window, removing it from all linked sessions. "
+                    "No team metadata is required and there is no confirmation. Without --window, close the window "
+                    "containing $TMUX_PANE on the current server.",
+    )
+    team_kill.add_argument(
+        "--window", metavar="ID",
+        help="Stable tmux window ID (e.g. @12); required outside tmux or with --server or --socket",
+    )
     add_pane(teams.add_parser(
         "refresh", help="Republish tmux format variables for an existing team",
         description="Republish role labels for the source pane's team window. Does not restart or re-register Pi.",
@@ -481,6 +484,16 @@ def main(argv: list[str] | None = None) -> int:
         current_tmux = os.environ.get("TMUX", "").rsplit(",", 2)
         current_socket = current_tmux[0]
         socket = tmux_socket(args.server, args.socket)
+        if args.command == "team" and args.action == "kill":
+            from .teams import kill_team
+            if args.server == "" or args.socket == "":
+                raise WorkmuxError("Pass a nonempty --server or --socket value.")
+            if args.window is None and (args.server is not None or args.socket is not None
+                                        or len(current_tmux) != 3 or not os.path.isabs(current_socket)):
+                raise WorkmuxError("Pass --window ID when selecting a server or running outside tmux.")
+            tmux = Tmux(server=args.server or "workmux", socket=socket, start_server=False)
+            kill_team(tmux, os.environ.get("TMUX_PANE"), window=args.window)
+            return 0
         if args.command == "team" and args.action in ("new", "reset"):
             origin = "the lead pane" if args.action == "reset" else "a workmux pane"
             source = os.environ.get("TMUX_PANE", "")

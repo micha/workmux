@@ -350,6 +350,48 @@ class InputTests(unittest.TestCase):
             status.assert_called_once_with(tmux.return_value, None, window="@42", as_json=True)
             self.assertEqual(stdout.getvalue(), "null\n")
 
+    def test_team_kill_uses_one_native_call_to_target_the_source_pane(self):
+        socket = "/tmp/socket,with,commas"
+        with patch.dict(os.environ, {"TMUX": f"{socket},1234,0", "TMUX_PANE": "%3"}, clear=True), \
+                patch("workmux.cli.Tmux") as tmux, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(main(["team", "kill"]), 0)
+            tmux.assert_called_once_with(server="workmux", socket=socket, start_server=False)
+            tmux.return_value.run.assert_called_once_with("kill-window", "-t", "%3")
+            self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", ""))
+
+    def test_team_kill_targets_a_window_id_directly_without_a_source_pane(self):
+        with patch.dict(os.environ, {}, clear=True), patch("workmux.cli.Tmux") as tmux:
+            self.assertEqual(main(["--socket", "/tmp/test-socket", "team", "kill", "--window", "@42"]), 0)
+            tmux.assert_called_once_with(server="workmux", socket="/tmp/test-socket", start_server=False)
+            tmux.return_value.run.assert_called_once_with("kill-window", "-t", "@42")
+
+    def test_team_kill_rejects_missing_or_invalid_ids_without_calling_tmux(self):
+        tmux_env = {"TMUX": "/tmp/socket,1234,0"}
+        for env, flags in (({}, []), (tmux_env, []), ({"TMUX_PANE": "%3"}, []),
+                           ({**tmux_env, "TMUX_PANE": "3"}, []),
+                           ({**tmux_env, "TMUX_PANE": "%3;"}, []),
+                           (tmux_env, ["--window", "%3"]), (tmux_env, ["--window", "42"]),
+                           ({**tmux_env, "TMUX_PANE": "%3"}, ["--window", ""])):
+            with self.subTest(env=env, flags=flags), patch.dict(os.environ, env, clear=True), \
+                    patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main(["team", "kill", *flags]), 1)
+                self.assertTrue(stderr.getvalue())
+                tmux.return_value.run.assert_not_called()
+
+    def test_team_kill_requires_a_window_id_with_any_explicit_selector(self):
+        socket = "/tmp/socket"
+        env = {"TMUX": f"{socket},1234,0", "TMUX_PANE": "%3"}
+        for flags, target in ((["--socket", socket], []), (["--server", "other"], []),
+                              (["--socket", ""], ["--window", "@42"]),
+                              (["--server", ""], ["--window", "@42"])):
+            with self.subTest(flags=flags, target=target), patch.dict(os.environ, env, clear=True), \
+                    patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(main([*flags, "team", "kill", *target]), 1)
+                self.assertIn(flags[0] if target else "--window", stderr.getvalue())
+                tmux.assert_not_called()
+
     def test_team_launch_bwrap_passes_literal_pi_arguments_without_selecting_a_server(self):
         with patch("workmux.cli.Tmux") as tmux, patch("workmux.team_launch.launch_bwrap") as launch:
             self.assertEqual(main(["team", "launch", "bwrap", "--read-only=.", "--read-write", "notes path",
