@@ -94,7 +94,7 @@ def parser() -> argparse.ArgumentParser:
     listing = actions.add_parser(
         "list", help="List managed workspaces in sidebar order",
         description="List workspaces on the selected server in sidebar order, one tab-separated session ID, "
-                    "display label, and directory per line. Use IDs with workspace select or attach.",
+                    "display label, and directory per line. Use IDs with workmux workspace select.",
     )
     listing.add_argument("--json", action="store_true",
                          help="Print an array of objects with id, name, label, directory, and checkout_max_depth")
@@ -115,14 +115,6 @@ def parser() -> argparse.ArgumentParser:
         "--client", help="Attached client to switch; if omitted, the source workspace must have exactly one",
     ).completer = completion.clients
     add_pane(select)
-
-    attach = commands.add_parser(
-        "attach", help="Attach to an existing workspace from outside tmux",
-        description="Attach from a terminal outside tmux. Inside tmux, use workmux workspace select instead.",
-    )
-    attach.add_argument(
-        "target", nargs="?", help="Session ID, session name, or display label (default: first in workmux workspace list)",
-    ).completer = completion.workspaces
 
     tab = commands.add_parser("tab", help="Create a tab with a sidebar")
     tabs = tab.add_subparsers(dest="action", required=True)
@@ -414,8 +406,6 @@ def resolve_workspace(tmux: Tmux, target: str | None, *, index: int | None = Non
         if not 1 <= index <= len(workspaces):
             raise WorkmuxError(f"Workspace index out of range: {index} (expected 1-{len(workspaces)})")
         return workspaces[index - 1].id
-    if target is None:
-        return workspaces[0].id
     matches = [workspace.id for workspace in workspaces if target in (
         workspace.id, workspace.name, workspace.label,
     )]
@@ -562,8 +552,6 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 tmux.select_workspace(resolve_workspace(tmux, args.target, index=args.index),
                                       require_pane(args), args.client)
-        elif args.command == "attach":
-            return attach(tmux, resolve_workspace(tmux, args.target))
         elif args.command == "tab":
             print(tmux.new_tab(require_pane(args), args.name))
         elif args.command == "team":

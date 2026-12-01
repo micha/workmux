@@ -388,6 +388,16 @@ workspace's 1-based sidebar position, not a tmux ID or a checkout/agent row.
 Prefer names or IDs in scripts, since positions can change. A positional numeric
 target selects a workspace with that name.
 
+From outside tmux, use tmux itself to attach to an existing workspace. For
+example, if `workmux workspace list` reports `$3` on the default workmux server:
+
+```sh
+tmux -L workmux attach-session -t '$3'
+```
+
+Use `tmux -L NAME` for another named server or `tmux -S PATH` for an explicit
+socket path.
+
 Run `workmux --help` or a subcommand's help for full syntax and JSON output options.
 
 ### Bash tab completion

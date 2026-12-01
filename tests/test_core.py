@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.cli import attach, main, resolve_workspace
+from workmux.cli import main, resolve_workspace
 from workmux.core import (Pane, Tmux, WorkmuxError, Workspace, sidebar_width, tmux_argument,
                           validate_directory, validate_label)
 from workmux.sidebar import visible_offset
@@ -71,12 +71,31 @@ class InputTests(unittest.TestCase):
             self.assertEqual(Tmux(socket="/tmp/private").run("list-sessions"), "ok")
             self.assertEqual(run.call_args.args[0][:3], [executable, "-S", "/tmp/private"])
             self.assertEqual(dict(os.environ), environment)
+
+    def test_workspace_new_attach_uses_the_selected_server_and_private_tmux_executable(self):
+        executable = "/private package/bin/tmux"
+        environment = {"PATH": "/user/profile/bin"}
+        socket = "/tmp/private socket"
         with patch.dict(os.environ, environment, clear=True), \
+                patch.object(Tmux, "new_workspace", return_value="$9") as create, \
                 patch("workmux.cli.TMUX_EXECUTABLE", executable), \
-                patch("workmux.cli.subprocess.call", return_value=0) as call:
-            self.assertEqual(attach(Tmux(socket="/tmp/private"), "$9"), 0)
-            call.assert_called_once_with([executable, "-S", "/tmp/private", "attach-session", "-t", "$9"])
+                patch("workmux.cli.subprocess.call", return_value=7) as call, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            self.assertEqual(main(["--socket", socket, "workspace", "new", "demo", "--attach"]), 7)
+            create.assert_called_once_with("demo", ".", create_directory=False, reuse_existing=False)
+            call.assert_called_once_with([executable, "-S", socket, "attach-session", "-t", "$9"])
+            self.assertEqual(stdout.getvalue(), "$9\n")
             self.assertEqual(dict(os.environ), environment)
+
+    def test_workspace_new_attach_inside_tmux_does_not_create_a_workspace(self):
+        with patch.dict(os.environ, {"TMUX": "/tmp/current,123,0"}, clear=True), \
+                patch("workmux.cli.Tmux") as tmux, \
+                patch("workmux.cli.subprocess.call") as call, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(main(["workspace", "new", "demo", "--attach"]), 1)
+            self.assertIn("Use --attach only from outside tmux.", stderr.getvalue())
+            tmux.return_value.new_workspace.assert_not_called()
+            call.assert_not_called()
 
     def test_helper_preserves_shell_arguments(self):
         tmux = Tmux(socket="/tmp/socket ' with spaces")
@@ -162,7 +181,7 @@ class InputTests(unittest.TestCase):
         with patch.object(Tmux, "workspaces", return_value=[
             Workspace("$4", "demo-session", "demo", "/tmp"),
         ]):
-            for target in (None, "$4", "demo-session", "demo"):
+            for target in ("$4", "demo-session", "demo"):
                 self.assertEqual(resolve_workspace(Tmux(), target), "$4")
             with self.assertRaises(WorkmuxError):
                 resolve_workspace(Tmux(), "missing")
@@ -188,6 +207,13 @@ class InputTests(unittest.TestCase):
             with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
                 main([command])
             self.assertEqual(error.exception.code, 2)
+
+    def test_standalone_attach_is_not_a_command(self):
+        with patch("workmux.cli.Tmux") as tmux, patch("sys.stderr", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit) as error:
+                main(["attach"])
+            self.assertEqual(error.exception.code, 2)
+            tmux.assert_not_called()
 
     def test_missing_parser_dependency_has_installation_guidance(self):
         error = ModuleNotFoundError("No module", name="tree_sitter")

@@ -37,6 +37,10 @@ class CliHelpTests(unittest.TestCase):
         self.assertIn("(--interactive | NAME)", self.help_text("workspace", "new"))
         self.assertIn("(--index INDEX | TARGET)", self.help_text("workspace", "select"))
 
+    def test_attach_is_documented_only_as_a_workspace_new_option(self):
+        self.assertNotRegex(self.help_text(), r"[{,]attach[,}]")
+        self.assert_mentions(self.help_text("workspace", "new"), "--attach", "outside tmux only")
+
     def test_enable_help_distinguishes_server_memory_from_config_files(self):
         help_text = self.help_text("enable")
         self.assert_mentions(help_text, "source pane's session", "server memory",

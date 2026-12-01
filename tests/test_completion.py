@@ -57,6 +57,8 @@ class BashCompletionTests(unittest.TestCase):
         return {value.removesuffix(" ") for value in result.stdout.split("\0") if value}
 
     def test_commands_options_choices_and_directories(self):
+        self.assertNotIn("attach", self.complete("workmux att"))
+        self.assertEqual(self.complete("workmux workspace new --att"), {"--attach"})
         self.assertEqual(self.complete("workmux team "),
                          {"new", "reset", "launch", "status", "kill", "refresh", "clear"})
         self.assertEqual(self.complete("workmux team launch "), {"bwrap"})
@@ -78,7 +80,7 @@ class BashCompletionTests(unittest.TestCase):
 
     def test_missing_server_is_quiet_and_not_started(self):
         socket = self.root / "missing-socket"
-        self.assertEqual(self.complete(f"workmux --socket {socket} attach "), set())
+        self.assertEqual(self.complete(f"workmux --socket {socket} workspace select "), set())
         self.assertEqual(self.complete(f"workmux --socket {socket} team status --pane "), set())
         self.assertFalse(socket.exists())
 
@@ -115,7 +117,7 @@ class BashCompletionTests(unittest.TestCase):
                 self.assertEqual(self.complete("workmux enable --client "), {client_name})
                 self.assertEqual(self.complete("workmux --server de"), {"demo"})
                 self.assertEqual(self.complete("workmux --socket ./oth"), {r"./other\ socket"})
-                self.assertEqual(self.complete(f"workmux --socket={shlex.quote(other.socket)} attach "),
+                self.assertEqual(self.complete(f"workmux --socket={shlex.quote(other.socket)} workspace select "),
                                  {"docs", "\\" + docs.id})
             finally:
                 client.stdin.close()
