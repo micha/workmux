@@ -547,6 +547,29 @@ command = 'exec workmux team launch bwrap --read-only=. --read-write=notes/ -- "
 command = 'exec workmux team launch bwrap --read-only=. --read-write=src/ --read-write=tests/ -- "$@"'
 ```
 
+For the built-in Bubblewrap launcher, you can also put the options in TOML
+instead of writing them in the shell command:
+
+```toml
+[team.profiles.design]
+command = "exec workmux team launch bwrap"
+read_only = ["."]
+read_write = ["notes/"]
+
+[team.profiles.design.pi_args]
+append_system_prompt = '''
+Review the design and record your findings in notes/.
+'''
+```
+
+With any of these structured fields, use the command shown above without extra
+flags or `"$@"`. Mount paths are passed literally. Each `pi_args` entry becomes
+`--key value`, with underscores converted to hyphens and the value passed as
+one string argument (for example, `agent_dir = "/var/pi"` becomes
+`--agent-dir /var/pi`). Workmux does not check which Pi flags are supported.
+These arguments come before the per-run Pi arguments. Use a command-only
+profile for flags that take no value or that you need to repeat.
+
 From the project root, run `workmux team new --profile lead 'Startup checks'`.
 This starts the lead and reserves two empty worker panes. From the lead, run
 `workmux team reset --profile design 'Design startup checks'` to start both
@@ -563,11 +586,10 @@ The required phase name is the base for the fresh worker Pi session names:
 defaults for both workers, and a resumed session is not renamed by default.
 For example,
 `workmux team reset --profile design 'Design startup checks' -- --name 'Design review'`
-uses `Design review` for both workers. Profiles receive the Pi arguments as
-shell positional parameters. Use `"$@"` to forward them without splitting;
-a profile that does not forward them ignores the name and the other Pi
-arguments. The `--` in the `design` and `build` commands separates Bubblewrap
-options from Pi arguments.
+uses `Design review` for both workers. In a command-only profile, the command
+receives Pi arguments as shell positional parameters. Use `"$@"` to forward
+both the session name and other Pi arguments without splitting them. The `--`
+in the command separates Bubblewrap options from Pi arguments.
 
 Selecting a profile runs project-controlled shell code, just like running a
 project script. Workmux reads `.workmux/config.toml` from the directory saved
@@ -576,10 +598,10 @@ Environment expansion and quoting follow normal shell rules. There is no
 user-wide config or fallback; `team new` without `--profile` and `team status`
 do not load profile files. A custom command should start a fresh foreground
 interactive Pi by default and preserve the tmux and Workmux environment. Pass
-Pi naming and resume options through the team command. Workmux cannot see
-options embedded in a profile or its launcher: if a profile always resumes a
-session and also forwards the default `--name`, Pi can rename that existing
-session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
+Pi naming and resume options through the team command. Only those per-run
+options determine whether Workmux supplies a default `--name`. If a profile
+always resumes a session and forwards the default name, Pi can rename that
+existing session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
 installed Pi extension, and PIDs visible to Workmux. Workmux sets
 `WORKMUX_TEAM_PROFILE` and
 `WORKMUX_TEAM_ROLE` for the command, and a unique `WORKMUX_TEAM_LAUNCH_ID` for

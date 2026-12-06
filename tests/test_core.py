@@ -12,7 +12,8 @@ from workmux.cli import main, resolve_workspace
 from workmux.core import (Pane, Tmux, WorkmuxError, Workspace, sidebar_width, tmux_argument,
                           validate_directory, validate_label)
 from workmux.sidebar import visible_offset
-from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args
+from workmux.team_worker import _launch
+from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args, _resolve_launch
 
 
 class InputTests(unittest.TestCase):
@@ -417,6 +418,60 @@ class InputTests(unittest.TestCase):
                 self.assertEqual(main([*flags, "team", "kill", *target]), 1)
                 self.assertIn(flags[0] if target else "--window", stderr.getvalue())
                 tmux.assert_not_called()
+
+    def test_structured_profile_passes_same_argv_as_shell_profile(self):
+        prompt = 'Quotes: "x"; literal $(exit 99) and $HOME\n'
+        run_args = ('--name', 'My phase', '--', 'literal message')
+        profile_args = ('team', 'launch', 'bwrap', '--read-only=.', '--read-write=spec with spaces/',
+                        '--read-write=-other', '--', '--append-system-prompt', prompt,
+                        '--agent-dir', '/var/pi', '--future-option', '42')
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / '.workmux/config.toml'
+            config.parent.mkdir()
+            shell_command = shlex.join(('exec', 'workmux', *profile_args)) + ' "$@"'
+            config.write_text(f"""[team.profiles.shell]
+command = {json.dumps(shell_command)}
+
+[team.profiles.structured]
+command = "exec workmux team launch bwrap"
+read_only = ["."]
+read_write = ["spec with spaces/", "-other"]
+
+[team.profiles.structured.pi_args]
+append_system_prompt = '''
+{prompt}'''
+agent_dir = "/var/pi"
+future_option = 42
+""")
+            workmux = Path(directory) / 'workmux'
+            workmux.write_text('#!/bin/sh\nprintf \'%s\\000\' "$@"\n')
+            workmux.chmod(0o700)
+            with patch.dict(os.environ, {'PATH': directory + os.pathsep + os.environ['PATH']}):
+                for profile in ('shell', 'structured'):
+                    with self.subTest(profile=profile):
+                        launch = _resolve_launch(directory, profile, pi_args=run_args)
+                        with patch('workmux.team_worker.os.chdir'), patch('workmux.team_worker.os.execv') as execute:
+                            _launch(launch.payload(directory))
+                        result = subprocess.run(execute.call_args.args[1], cwd=directory,
+                                                check=True, capture_output=True)
+                        self.assertEqual(result.stdout, b''.join(arg.encode() + b'\0' for arg in (*profile_args, *run_args)))
+
+    def test_structured_profile_rejects_invalid_shape_or_mixed_command(self):
+        bwrap = 'command = "exec workmux team launch bwrap"\n'
+        for definition, diagnostic in (
+            (bwrap + 'read_onyl = ["."]', 'accepts only'),
+            (bwrap + 'read_only = "."', 'array of nonempty path strings'),
+            (bwrap + 'read_write = [42]', 'array of nonempty path strings'),
+            (bwrap + 'pi_args = "not a table"', "needs a table for 'pi_args'"),
+            ('command = "exec workmux team launch bwrap --read-only=."\nread_write = ["spec/"]',
+             'when using structured options'),
+        ):
+            with self.subTest(definition=definition), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / '.workmux/config.toml'
+                config.parent.mkdir()
+                config.write_text('[team.profiles.foo]\n' + definition)
+                with self.assertRaisesRegex(WorkmuxError, diagnostic):
+                    _resolve_launch(directory, 'foo')
 
     def test_team_launch_bwrap_passes_literal_pi_arguments_without_selecting_a_server(self):
         with patch("workmux.cli.Tmux") as tmux, patch("workmux.team_launch.launch_bwrap") as launch:

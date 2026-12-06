@@ -35,6 +35,7 @@ _LAUNCH_ID = "WORKMUX_TEAM_LAUNCH_ID"
 _ROLE = "WORKMUX_TEAM_ROLE"
 _PROFILE = "@workmux_team_profile"
 _CONFIG = ".workmux/config.toml"
+_BWRAP_COMMAND = "exec workmux team launch bwrap"
 _ID = r"[0-9a-f]{32}"
 _NUMBER = r"[0-9]+"
 _PROCESS = rf"{_NUMBER}\.{_NUMBER}"
@@ -65,10 +66,12 @@ class _Launch:
     profile: str
     command: str
     pi_args: tuple[str, ...] = ()
+    launcher_args: tuple[str, ...] = ()
 
     def payload(self, directory: str) -> str:
         return _payload([self.shell, self.profile, directory,
-                         os.environ.get("PATH", os.defpath), self.command, self.pi_args])
+                         os.environ.get("PATH", os.defpath), self.command,
+                         (*self.launcher_args, *self.pi_args)])
 
 
 def _payload(data: object) -> str:
@@ -455,15 +458,36 @@ def _resolve_launch(directory: str, profile: str, *, pi_args: tuple[str, ...] = 
         definition = document["team"]["profiles"][profile]
     except (KeyError, TypeError) as error:
         raise WorkmuxError(f"No team profile {profile!r} in {config}.") from error
-    if not isinstance(definition, dict) or set(definition) != {"command"}:
-        raise WorkmuxError(f"Team profile {profile!r} in {config} must define only 'command'.")
-    command = definition["command"]
+    label = f"Team profile {profile!r} in {config}"
+    if not isinstance(definition, dict) or definition.keys() - {"command", "read_only", "read_write", "pi_args"}:
+        raise WorkmuxError(f"{label} accepts only 'command', 'read_only', 'read_write', and 'pi_args'.")
+    command = definition.get("command")
     if not isinstance(command, str) or not command.strip() or "\x00" in command:
-        raise WorkmuxError(f"Team profile {profile!r} in {config} needs a nonempty shell command.")
+        raise WorkmuxError(f"{label} needs a nonempty shell command.")
+
+    launcher_args: list[str] = []
+    if definition.keys() - {"command"}:
+        if command.strip() != _BWRAP_COMMAND:
+            raise WorkmuxError(f"{label} requires command = {_BWRAP_COMMAND!r} when using structured options.")
+        for key in ("read_only", "read_write"):
+            paths = definition.get(key, [])
+            if not isinstance(paths, list) or not all(isinstance(path, str) and path for path in paths):
+                raise WorkmuxError(f"{label} needs an array of nonempty path strings for '{key}'.")
+            launcher_args.extend(f"--{key.replace('_', '-')}={path}" for path in paths)
+        options = definition.get("pi_args", {})
+        if not isinstance(options, dict):
+            raise WorkmuxError(f"{label} needs a table for 'pi_args'.")
+        launcher_args.append("--")
+        for key, value in options.items():
+            launcher_args.extend((f"--{key.replace('_', '-')}", str(value)))
+        if any("\x00" in arg for arg in launcher_args):
+            raise WorkmuxError(f"{label} cannot pass a NUL byte in an argument.")
+        command = f'{_BWRAP_COMMAND} "$@"'
+
     shell = shutil.which("sh")
     if shell is None:
         raise WorkmuxError("sh was not found on your PATH; cannot run a team profile command.")
-    return _Launch(os.path.abspath(shell), profile, command, pi_args)
+    return _Launch(os.path.abspath(shell), profile, command, pi_args, tuple(launcher_args))
 
 
 @contextmanager
