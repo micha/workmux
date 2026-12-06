@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .layouts import Cell, LAYOUTS, content_needs_balance, parse_layout, protect_sidebar, workspace_layout
+from .layouts import Cell, LAYOUTS, content_needs_balance, parse_layout, protect_sidebar, window_layout
 
 if TYPE_CHECKING:
     from .integration import EnableResult
@@ -22,10 +22,9 @@ class WorkmuxError(Exception):
 
 
 @dataclass(frozen=True)
-class Workspace:
+class Session:
     id: str
     name: str
-    label: str
     directory: str
     checkout_max_depth: int | None = None
 
@@ -35,7 +34,7 @@ _AGENT_PRIORITY = {"finished": 1, "working": 2, "attention": 3}
 
 
 @dataclass(frozen=True)
-class Tab:
+class Window:
     session: str
     id: str
     index: int
@@ -45,8 +44,8 @@ class Tab:
     roots: tuple[str | None, ...] = ()
     title: str | None = None
     pane_index: int | None = None
-    # Visible agent panes with their own roots; this tab aggregates the window.
-    agents: tuple["Tab", ...] = ()
+    # Visible agent panes with their own roots; this window aggregates them.
+    agents: tuple["Window", ...] = ()
 
 
 def _agent_state(value: str, alive: dict[int, bool]) -> str | None:
@@ -86,51 +85,51 @@ _PANE_BORDER_TEXT = ("#{?#{&&:#{@workmux-agent}," + _PANE_BORDER_VISIBLE + "},"
                      "#{s/[\t\r\n]/ /;T:pane-border-format},}")
 _ACTIVITY_FORMAT = (
     "#{session_id}\t#{window_id}\t#{window_index}\t#{window_flags}\t#{pane_id}"
-    "\t#{@workspace-sidebar}\t#{pane_dead}\t#{@workmux-agent}"
+    "\t#{@workmux-sidebar}\t#{pane_dead}\t#{@workmux-agent}"
     "\t#{pane_index}\t#{s/[\t\r\n]/ /:pane_title}\t" + _PANE_BORDER_TEXT + "\t#{s/[\r\n]/ /:window_name}"
 )
 
 
-_WORKSPACE_FORMAT = (
-    "#{session_id}\t#{session_name}\t#{@workspace-label}\t#{@workspace-dir}\t#{@workmux}"
+_SESSION_FORMAT = (
+    "#{session_id}\t#{session_name}\t#{@workmux-dir}\t#{@workmux}"
     "\t#{@workmux-checkout-max-depth}"
 )
 _EXTENDED_ACTIVITY_FORMAT = "#{@workmux}\t#{@workmux-agent-indicator}\t" + _ACTIVITY_FORMAT
-_CHECKOUT_TAB_FORMAT = "#{session_id}\t#{window_id}\t#{@workmux-checkout}"
+_CHECKOUT_WINDOW_FORMAT = "#{session_id}\t#{window_id}\t#{@workmux-checkout}"
 
 
 @dataclass(frozen=True)
 class ActivitySnapshot:
-    tabs: list[Tab]
+    windows: list[Window]
     publisher: str | None
     indicators: dict[tuple[str, str], str]
 
 
 @dataclass(frozen=True)
 class SidebarSnapshot:
-    workspaces: list[Workspace]
+    sessions: list[Session]
     activity: ActivitySnapshot
     checkout_windows: dict[tuple[str, str], str]
     previous_sessions: dict[str, str]
 
 
-def _workspaces(output: str) -> list[Workspace]:
+def _sessions(output: str) -> list[Session]:
     result = []
     for line in output.split("\n"):
         fields = line.split("\t")
-        if len(fields) == 6 and fields[4] == "1":
+        if len(fields) == 5 and fields[3] == "1":
             try:
-                depth = int(fields[5])
+                depth = int(fields[4])
             except ValueError:
                 depth = None
             if depth is not None and depth < 0:
                 depth = None
-            result.append(Workspace(*fields[:4], checkout_max_depth=depth))
-    return sorted(result, key=lambda workspace: workspace.name)
+            result.append(Session(*fields[:3], checkout_max_depth=depth))
+    return sorted(result, key=lambda session: session.name)
 
 
-def _previous_sessions(rows: list[str], workspaces: list[Workspace]) -> dict[str, str]:
-    ids = {workspace.name: workspace.id for workspace in workspaces}
+def _previous_sessions(rows: list[str], sessions: list[Session]) -> dict[str, str]:
+    ids = {session.name: session.id for session in sessions}
     clients: dict[str, list[str]] = {}
     for row in rows:
         session, separator, previous = row.partition("\t")
@@ -142,7 +141,7 @@ def _previous_sessions(rows: list[str], workspaces: list[Workspace]) -> dict[str
             if len(names) == 1 and names[0] in ids and ids[names[0]] != session}
 
 
-def _checkout_tabs(output: str) -> dict[tuple[str, str], str]:
+def _checkout_windows(output: str) -> dict[tuple[str, str], str]:
     result = {}
     for line in output.split("\n"):
         fields = line.split("\t", 2)
@@ -179,7 +178,7 @@ def _activity_snapshot(output: str) -> ActivitySnapshot:
             if sidebar == "1" and dead != "1":
                 publishers.add(pane)
     publisher = min(publishers, key=lambda pane: int(pane[1:]), default=None)
-    return ActivitySnapshot(_attention_tabs("\n".join(rows)), publisher, indicators)
+    return ActivitySnapshot(_attention_windows("\n".join(rows)), publisher, indicators)
 
 
 def _agent_title(pane_index: str, title: str, border: str) -> str | None:
@@ -193,8 +192,8 @@ def _agent_title(pane_index: str, title: str, border: str) -> str | None:
     return plain.strip() or title.strip() or None
 
 
-def _attention_tabs(output: str) -> list[Tab]:
-    tabs = {}
+def _attention_windows(output: str) -> list[Window]:
+    windows = {}
     roots = {}
     agents = {}
     alive = {}
@@ -209,7 +208,7 @@ def _attention_tabs(output: str) -> list[Tab]:
             continue
         key = (session, window)
         native = "alert" if any(flag in flags for flag in "!#~") else "idle"
-        current = tabs.get(key, Tab(session, window, index, name, native))
+        current = windows.get(key, Window(session, window, index, name, native))
         state = _agent_state(report, alive) if sidebar != "1" and dead != "1" else None
         pane_roots = []
         if state:
@@ -227,20 +226,20 @@ def _attention_tabs(output: str) -> list[Tab]:
         if state in ("attention", "finished") and native != "alert":
             state = None
         if state:
-            agent = Tab(session, window, index, name, state, pane,
+            agent = Window(session, window, index, name, state, pane,
                         roots=tuple(pane_roots) if any(root is not None for root in pane_roots) else (),
                         title=_agent_title(pane_index, title, border),
                         pane_index=int(pane_index) if pane_index.isdecimal() else None)
             agents.setdefault(key, []).append(agent)
             if _AGENT_PRIORITY[state] > _AGENT_PRIORITY.get(current.state, 0):
                 current = agent
-        tabs[key] = current
-    return sorted((replace(tab, agents=tuple(sorted(agents.get(key, ()),
-                               key=lambda agent: -_AGENT_PRIORITY[agent.state])),
+        windows[key] = current
+    return sorted((replace(window, agents=tuple(sorted(agents.get(key, ()),
+                                  key=lambda agent: -_AGENT_PRIORITY[agent.state])),
                            roots=tuple(roots.get(key, ()))
                            if any(root is not None for root in roots.get(key, ())) else ())
-                   for key, tab in tabs.items() if tab.state != "idle"),
-                  key=lambda tab: (tab.session, tab.index))
+                   for key, window in windows.items() if window.state != "idle"),
+                  key=lambda window: (window.session, window.index))
 
 
 @dataclass(frozen=True)
@@ -258,21 +257,21 @@ class Pane:
     window_panes: int = 0
 
 
-def validate_label(label: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", label):
+def validate_name(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", name):
         raise WorkmuxError("Use 1–64 letters, digits, spaces, underscores or hyphens; start with a letter or digit.")
-    return label
+    return name
 
 
-def _workspace_path(directory: str) -> Path:
+def _session_path(directory: str) -> Path:
     path = Path(directory).expanduser().resolve()
     if any(character in str(path) for character in "\t\r\n"):
-        raise WorkmuxError("Workspace directories cannot contain tabs or newlines.")
+        raise WorkmuxError("Session directories cannot contain tabs or newlines.")
     return path
 
 
 def validate_directory(directory: str, *, create: bool = False) -> str:
-    path = _workspace_path(directory)
+    path = _session_path(directory)
     if create:
         path.mkdir(parents=True, exist_ok=True)
     if not path.is_dir():
@@ -370,19 +369,17 @@ class Tmux:
         return shlex.join(["env", f"PYTHONPATH={path}", sys.executable, "-m", "workmux",
                            *selector, *args])
 
-    def workspaces(self) -> list[Workspace]:
-        return _workspaces(self.run("list-sessions", "-F", _WORKSPACE_FORMAT, missing_ok=True))
+    def sessions(self) -> list[Session]:
+        return _sessions(self.run("list-sessions", "-F", _SESSION_FORMAT, missing_ok=True))
 
-    def workspace_name_taken(self, name: str) -> bool:
-        if any(workspace.label == name for workspace in self.workspaces()):
-            return True
+    def session_name_taken(self, name: str) -> bool:
         return name in self.run("list-sessions", "-F", "#{session_name}", missing_ok=True).splitlines()
 
     def sidebar_snapshot(self) -> SidebarSnapshot:
         """Collect all server-wide sidebar data with one client command queue."""
-        output = self.run("list-sessions", "-F", "S\t" + _WORKSPACE_FORMAT, ";",
+        output = self.run("list-sessions", "-F", "S\t" + _SESSION_FORMAT, ";",
                           "list-panes", "-a", "-F", "P\t" + _EXTENDED_ACTIVITY_FORMAT, ";",
-                          "list-windows", "-a", "-F", "W\t" + _CHECKOUT_TAB_FORMAT, ";",
+                          "list-windows", "-a", "-F", "W\t" + _CHECKOUT_WINDOW_FORMAT, ";",
                           "list-clients", "-F", "C\t#{session_id}\t#{client_last_session}",
                           missing_ok=True)
         rows = {"S": [], "P": [], "W": [], "C": []}
@@ -390,10 +387,10 @@ class Tmux:
             tag, _, row = line.partition("\t")
             if tag in rows:
                 rows[tag].append(row)
-        workspaces = _workspaces("\n".join(rows["S"]))
-        return SidebarSnapshot(workspaces, _activity_snapshot("\n".join(rows["P"])),
-                               _checkout_tabs("\n".join(rows["W"])),
-                               _previous_sessions(rows["C"], workspaces))
+        sessions = _sessions("\n".join(rows["S"]))
+        return SidebarSnapshot(sessions, _activity_snapshot("\n".join(rows["P"])),
+                               _checkout_windows("\n".join(rows["W"])),
+                               _previous_sessions(rows["C"], sessions))
 
     def report_agent_state(self, target: str, state: str, pid: int | None = None,
                            root: str | list[str] | None = None) -> None:
@@ -407,7 +404,7 @@ class Tmux:
         pane = self.pane(target)
         if pane.sidebar:
             raise WorkmuxError("Agent state must target a content pane, not a sidebar.")
-        # Reports can precede enable; only managed workspaces display them.
+        # Reports can precede enable; only managed sessions display them.
         if state == "idle":
             self.run("set-option", "-pu", "-t", pane.id, "@workmux-agent")
         else:
@@ -422,9 +419,9 @@ class Tmux:
                     report["roots"] = normalized
             self.run("set-option", "-p", "-t", pane.id, "@workmux-agent", json.dumps(report))
 
-    def attention_tabs(self) -> list[Tab]:
+    def attention_windows(self) -> list[Window]:
         """Aggregate agent reports and native alerts in one server-wide snapshot."""
-        return _attention_tabs(self.run("list-panes", "-a", "-F", _ACTIVITY_FORMAT, missing_ok=True))
+        return _attention_windows(self.run("list-panes", "-a", "-F", _ACTIVITY_FORMAT, missing_ok=True))
 
     def activity_snapshot(self) -> ActivitySnapshot:
         """Read sidebar activity, publisher election, and window caches together."""
@@ -433,7 +430,7 @@ class Tmux:
 
     @staticmethod
     def _pane_format() -> str:
-        return ("#{pane_id}\t#{session_id}\t#{window_id}\t#{@workspace-sidebar}\t#{pane_active}"
+        return ("#{pane_id}\t#{session_id}\t#{window_id}\t#{@workmux-sidebar}\t#{pane_active}"
                 "\t#{pane_width}\t#{window_width}\t#{window_zoomed_flag}\t#{pane_current_path}"
                 "\t#{@workmux-sidebar-width}\t#{window_panes}")
 
@@ -458,17 +455,17 @@ class Tmux:
         lines = self.run("list-panes", "-t", window, "-F", self._pane_format()).splitlines()
         return [self._parse_pane(line, window) for line in lines]
 
-    def require_workspace(self, session: str) -> Workspace:
-        for workspace in self.workspaces():
-            if workspace.id == session:
-                return workspace
-        raise WorkmuxError("This session is not a workmux workspace.")
+    def require_session(self, session: str) -> Session:
+        for record in self.sessions():
+            if record.id == session:
+                return record
+        raise WorkmuxError("This session is not managed by workmux.")
 
     def content_or_none(self, pane: Pane) -> Pane | None:
         if not pane.sidebar:
             return pane
         candidates = [item for item in self.panes(pane.window) if not item.sidebar]
-        saved = self.run("show-options", "-wqv", "-t", pane.window, "@workspace-last-content")
+        saved = self.run("show-options", "-wqv", "-t", pane.window, "@workmux-last-content")
         for candidate in candidates:
             if candidate.id == saved:
                 return candidate
@@ -477,11 +474,11 @@ class Tmux:
     def content(self, pane: Pane) -> Pane:
         content = self.content_or_none(pane)
         if content is None:
-            raise WorkmuxError("This window has no content pane. Create a new tab.")
+            raise WorkmuxError("This window has no content pane. Create a new window.")
         return content
 
     def close_empty_window(self, pane: Pane) -> None:
-        """Close an owned sidebar-only tab, including the workspace's final tab."""
+        """Close an owned sidebar-only window, including the session's final window."""
         # A shared sidebar's pane ID can resolve through a non-workmux session.
         managed_link = "#{&&:#{==:#{@workmux},1},#{==:#{window_id}," + pane.window + "}}"
         sessions = self.run("list-windows", "-a", "-f", managed_link, "-F", "#{session_id}").splitlines()
@@ -491,7 +488,7 @@ class Tmux:
         target = window + "." + pane.id
         # Recheck ownership and pane count in tmux before closing all links.
         condition = ("#{&&:#{==:#{@workmux},1},"
-                     "#{&&:#{==:#{@workspace-sidebar},1},#{==:#{window_panes},1}}}")
+                     "#{&&:#{==:#{@workmux-sidebar},1},#{==:#{window_panes},1}}}")
         self.run("if-shell", "-F", "-t", target, condition,
                  "kill-window -t " + shlex.quote(window))
 
@@ -503,8 +500,8 @@ class Tmux:
             "-t", content_id, "-P", "-F", "#{pane_id}", self.helper("sidebar", "run"),
         )
         try:
-            self.run("set-option", "-p", "-t", sidebar, "@workspace-sidebar", "1")
-            self.run("set-option", "-w", "-t", pane.window, "@workspace-last-content", content_id)
+            self.run("set-option", "-p", "-t", sidebar, "@workmux-sidebar", "1")
+            self.run("set-option", "-w", "-t", pane.window, "@workmux-last-content", content_id)
             self.run("select-pane", "-t", content_id)
         except WorkmuxError:
             self.run("kill-pane", "-t", sidebar)
@@ -514,12 +511,12 @@ class Tmux:
     def reload_sidebars(self) -> int:
         """Respawn owned sidebar panes on this server using the invoking installation."""
         output = self.run("list-panes", "-a", "-F",
-                          "#{pane_id}\t#{session_id}\t#{window_id}\t#{@workmux}\t#{@workspace-sidebar}",
+                          "#{pane_id}\t#{session_id}\t#{window_id}\t#{@workmux}\t#{@workmux-sidebar}",
                           missing_ok=True)
         seen = set()
         restarted = 0
         command = quote_tmux(self.helper("sidebar", "run"))
-        condition = "#{&&:#{==:#{@workmux},1},#{==:#{@workspace-sidebar},1}}"
+        condition = "#{&&:#{==:#{@workmux},1},#{==:#{@workmux-sidebar},1}}"
         for line in output.splitlines():
             fields = line.split("\t")
             if len(fields) != 5 or fields[3:] != ["1", "1"]:
@@ -536,36 +533,32 @@ class Tmux:
                                   f"respawn-pane -k -t {pane} {command} ; display-message -p 1")
             except WorkmuxError as error:
                 if str(error).startswith(("can't find pane:", "can't find window:", "can't find session:")):
-                    continue  # A tab/workspace may close after the snapshot.
+                    continue  # A window/session may close after the snapshot.
                 raise
             restarted += result == "1"
         return restarted
 
-    def new_workspace(self, label: str, directory: str, *, create_directory: bool = False,
-                      reuse_existing: bool = False) -> str:
-        label = validate_label(label)
-        existing = [workspace for workspace in self.workspaces() if workspace.label == label]
+    def new_session(self, name: str, directory: str, *, create_directory: bool = False,
+                    reuse_existing: bool = False) -> str:
+        name = validate_name(name)
+        existing = [session for session in self.sessions() if session.name == name]
         if existing:
             if not reuse_existing:
-                raise WorkmuxError(f"Workspace already exists: {label}")
-            path = str(_workspace_path(directory))
-            matches = [workspace for workspace in existing if workspace.directory == path]
+                raise WorkmuxError(f"Session already exists: {name}")
+            path = str(_session_path(directory))
+            matches = [session for session in existing if session.directory == path]
             if not matches:
-                raise WorkmuxError(f"Workspace {label!r} already exists with a different directory.")
-            if len(matches) > 1:
-                raise WorkmuxError(f"Multiple workspaces named {label!r} use this directory.")
+                raise WorkmuxError(f"Session {name!r} already exists with a different directory.")
             return matches[0].id
         directory = validate_directory(directory, create=create_directory)
         server_has_sessions = bool(self.run("list-sessions", "-F", "#{session_id}", missing_ok=True))
         dedicated = self.run("show-options", "-sqv", "@workmux-configured", missing_ok=True) == "1"
-        name = label
         # Keep the bootstrap window large enough even when no client is attached.
         content = self.run("new-session", "-d", "-s", name, "-c", tmux_argument(directory),
                            "-x", "120", "-y", "40", "-P", "-F", "#{pane_id}")
         session = self.pane(content).session
         try:
-            for option, value in (("@workmux", "1"), ("@workspace-label", label),
-                                  ("@workspace-dir", directory)):
+            for option, value in (("@workmux", "1"), ("@workmux-dir", directory)):
                 self.run("set-option", "-t", session, option, tmux_argument(value))
             integrated = self.run("show-options", "-sqv", "@workmux-integrated") == "1"
             if integrated:
@@ -582,12 +575,12 @@ class Tmux:
             raise
         return session
 
-    def new_tab(self, target: str, name: str) -> str:
-        validate_label(name)
+    def new_window(self, target: str, name: str) -> str:
+        validate_name(name)
         pane = self.pane(target)
-        workspace = self.require_workspace(pane.session)
-        content = self.run("new-window", "-d", "-t", workspace.id + ":", "-n", name,
-                           "-c", tmux_argument(workspace.directory), "-P", "-F", "#{pane_id}")
+        session = self.require_session(pane.session)
+        content = self.run("new-window", "-d", "-t", session.id + ":", "-n", name,
+                           "-c", tmux_argument(session.directory), "-P", "-F", "#{pane_id}")
         try:
             self.add_sidebar(content)
             self._ensure_focus_hooks(content)
@@ -597,27 +590,27 @@ class Tmux:
         self.run("select-window", "-t", self.pane(content).window)
         return content
 
-    def checkout_tabs(self) -> dict[tuple[str, str], str]:
+    def checkout_windows(self) -> dict[tuple[str, str], str]:
         """Read explicit window associations in one snapshot, never infer from cwd."""
-        return _checkout_tabs(self.run("list-windows", "-a", "-F", _CHECKOUT_TAB_FORMAT,
-                                       missing_ok=True))
+        return _checkout_windows(self.run("list-windows", "-a", "-F", _CHECKOUT_WINDOW_FORMAT,
+                                          missing_ok=True))
 
     def select_checkout(self, session: str, directory: str, source_pane: str,
                         client: str | None = None) -> None:
         from .checkouts import checkout_root, contains
 
-        workspace = self.require_workspace(session)
+        record = self.require_session(session)
         directory = validate_directory(directory)
-        if not contains(workspace.directory, directory, strict=True) or checkout_root(directory) != directory:
-            raise WorkmuxError("This checkout no longer belongs beneath the selected workspace.")
+        if not contains(record.directory, directory, strict=True) or checkout_root(directory) != directory:
+            raise WorkmuxError("This checkout no longer belongs beneath the selected session directory.")
         source = self.pane(source_pane)
-        self.require_workspace(source.session)
+        self.require_session(source.session)
         if client is None:
             clients = self.run("list-clients", "-t", source.session, "-F", "#{client_name}").splitlines()
             if len(clients) != 1:
                 raise WorkmuxError("Checkout selection requires exactly one attached client in this session.")
             client = clients[0]
-        window = self.checkout_tabs().get((session, directory))
+        window = self.checkout_windows().get((session, directory))
         if window is not None:
             try:
                 usable = any(not pane.sidebar for pane in self.panes(session + ":" + window))
@@ -636,31 +629,31 @@ class Tmux:
             except WorkmuxError:
                 self.run("kill-window", "-t", session + ":" + window)
                 raise
-        self.select_tab(session, window, source_pane, client)
+        self.select_window(session, window, source_pane, client)
 
     def toggle_sidebar(self, target: str) -> None:
         pane = self.pane(target)
-        self.require_workspace(pane.session)
+        self.require_session(pane.session)
         if pane.sidebar:
             content = self.content_or_none(pane)
             if content is None:
-                return  # The sidebar may briefly be alone while its tab is closing.
+                return  # The sidebar may briefly be alone while its window is closing.
             destination = content.id
         else:
-            self.run("set-option", "-w", "-t", pane.window, "@workspace-last-content", pane.id)
+            self.run("set-option", "-w", "-t", pane.window, "@workmux-last-content", pane.id)
             sidebars = [item for item in self.panes(pane.window) if item.sidebar]
             if not sidebars:
-                raise WorkmuxError("No sidebar in this window. Create tabs with workmux tab new.")
+                raise WorkmuxError("No sidebar in this window. Create windows with workmux window new.")
             destination = sidebars[0].id
         self.run("select-pane", "-t", destination)
 
     def split(self, target: str, direction: str) -> str:
         pane = self.pane(target)
-        self.require_workspace(pane.session)
+        self.require_session(pane.session)
         content = self.content(pane)
         created = self.run("split-window", "-h" if direction == "right" else "-v",
                            "-t", content.id, "-c", tmux_argument(content.directory), "-P", "-F", "#{pane_id}")
-        self.run("set-option", "-w", "-t", pane.window, "@workspace-last-content", created)
+        self.run("set-option", "-w", "-t", pane.window, "@workmux-last-content", created)
         return created
 
     def retile(self, target: str, preset: str) -> None:
@@ -668,18 +661,18 @@ class Tmux:
             self.balance(target)
             return
         pane = self.pane(target)
-        self.require_workspace(pane.session)
+        self.require_session(pane.session)
         panes = self.panes(pane.window)
         sidebars = [item for item in panes if item.sidebar]
         if len(sidebars) != 1:
             raise WorkmuxError("Retiling requires exactly one sidebar in the window.")
         sidebar = sidebars[0]
         content_ids = [item.id for item in panes if not item.sidebar]
-        saved = self.run("show-options", "-wqv", "-t", pane.window, "@workspace-pane-order").split()
+        saved = self.run("show-options", "-wqv", "-t", pane.window, "@workmux-pane-order").split()
         order = [pane_id for pane_id in saved if pane_id in content_ids]
         order.extend(pane_id for pane_id in content_ids if pane_id not in order)
         if preset in ("next", "previous"):
-            current = self.run("show-options", "-wqv", "-t", pane.window, "@workspace-layout")
+            current = self.run("show-options", "-wqv", "-t", pane.window, "@workmux-layout")
             index = LAYOUTS.index(current) if current in LAYOUTS else 0
             preset = LAYOUTS[(index + (1 if preset == "next" else -1)) % len(LAYOUTS)]
         width, height = map(int, self.run(
@@ -688,7 +681,7 @@ class Tmux:
         main_width = self.run("display-message", "-p", "-t", pane.window, "#{main-pane-width}")
         main_height = self.run("display-message", "-p", "-t", pane.window, "#{main-pane-height}")
         try:
-            layout = workspace_layout(
+            layout = window_layout(
                 preset, sidebar.id, order, width, height,
                 sidebar_width(width, pane.preferred_sidebar_width), main_width, main_height,
             )
@@ -696,12 +689,12 @@ class Tmux:
             raise WorkmuxError(str(error)) from error
 
         self._apply_layout(pane, panes, layout,
-                           "set-option", "-w", "-t", pane.window, "@workspace-layout", preset, ";",
-                           "set-option", "-w", "-t", pane.window, "@workspace-pane-order", " ".join(order))
+                           "set-option", "-w", "-t", pane.window, "@workmux-layout", preset, ";",
+                           "set-option", "-w", "-t", pane.window, "@workmux-pane-order", " ".join(order))
 
     def balance(self, target: str) -> None:
         pane = self.pane(target)
-        self.require_workspace(pane.session)
+        self.require_session(pane.session)
         panes = self.panes(pane.window)
         sidebars = [item for item in panes if item.sidebar]
         if len(sidebars) != 1:
@@ -745,49 +738,49 @@ class Tmux:
             commands.extend([";", *tail])
         self.run(*commands)
 
-    def select_workspace(self, session: str, source_pane: str, client: str | None = None) -> None:
-        self.require_workspace(session)
+    def select_session(self, session: str, source_pane: str, client: str | None = None) -> None:
+        self.require_session(session)
         source = self.pane(source_pane)
-        self.require_workspace(source.session)
+        self.require_session(source.session)
         if client is None:
             clients = self.run("list-clients", "-t", source.session, "-F", "#{client_name}").splitlines()
             if len(clients) != 1:
-                raise WorkmuxError("Workspace selection requires exactly one attached client in this session.")
+                raise WorkmuxError("Session selection requires exactly one attached client in this session.")
             client = clients[0]
         self.run("switch-client", "-c", client, "-t", session)
-        # Retain the destination's selected tab and active content pane.
+        # Retain the destination's selected window and active content pane.
         active = self.pane(session + ":")
         if active.sidebar:
             content = self.content_or_none(active)
             if content is not None:
                 self.run("select-pane", "-t", content.id)
 
-    def select_tab(self, session: str, window: str, source_pane: str, client: str | None = None,
-                   *, destination_pane: str | None = None) -> None:
-        self.require_workspace(session)
+    def select_window(self, session: str, window: str, source_pane: str, client: str | None = None,
+                      *, destination_pane: str | None = None) -> None:
+        self.require_session(session)
         source = self.pane(source_pane)
-        self.require_workspace(source.session)
-        # A session-qualified ID rejects stale rows or a window from another workspace.
+        self.require_session(source.session)
+        # A session-qualified ID rejects stale rows or a window from another session.
         target = session + ":" + window
         panes = self.panes(target)
         if not panes or any(pane.session != session or pane.window != window for pane in panes):
-            raise WorkmuxError("This tab no longer belongs to the selected workspace.")
+            raise WorkmuxError("This window no longer belongs to the selected session.")
         if destination_pane is not None and not any(
             pane.id == destination_pane and not pane.sidebar for pane in panes
         ):
-            raise WorkmuxError("This agent pane no longer belongs to the selected tab.")
+            raise WorkmuxError("This agent pane no longer belongs to the selected window.")
         if client is None:
             clients = self.run("list-clients", "-t", source.session, "-F", "#{client_name}").splitlines()
             if len(clients) != 1:
-                raise WorkmuxError("Tab selection requires exactly one attached client in this session.")
+                raise WorkmuxError("Window selection requires exactly one attached client in this session.")
             client = clients[0]
         preferred = destination_pane
         if preferred is None:
             # Only infer a preferred pane for rows that target the whole window.
-            preferred = next((tab.pane for tab in self.attention_tabs()
-                              if tab.session == session and tab.id == window), None)
-        # Select the destination tab before switching sessions, avoiding an unrelated
-        # tab being focused (and having its native alerts acknowledged) on the way.
+            preferred = next((record.pane for record in self.attention_windows()
+                              if record.session == session and record.id == window), None)
+        # Select the destination window before switching sessions, avoiding an unrelated
+        # window being focused (and having its native alerts acknowledged) on the way.
         self.run("select-window", "-t", target)
         if source.session != session:
             self.run("switch-client", "-c", client, "-t", session)
@@ -801,7 +794,7 @@ class Tmux:
         pane = self.pane(target)
         if pane.sidebar and not pane.zoomed:
             if pane.window_panes == 1:
-                return pane  # Empty tabs are closed by the sidebar; never resize a sole pane.
+                return pane  # Empty windows are closed by the sidebar; never resize a sole pane.
             desired = sidebar_width(pane.window_width, pane.preferred_sidebar_width)
             if pane.width != desired:
                 self.run("resize-pane", "-t", pane.id, "-x", str(desired))
@@ -845,7 +838,7 @@ class Tmux:
             "bind-key Down switch-client -n",
             "bind-key Left previous-window",
             "bind-key Right next-window",
-            binding("c", "tab", "new"),
+            binding("c", "window", "new"),
             binding("s", "sidebar", "toggle-focus"),
             binding('%', "split", "right"),
             binding('\\\"', "split", "down"),

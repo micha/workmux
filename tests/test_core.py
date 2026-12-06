@@ -8,21 +8,21 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.cli import main, resolve_workspace
-from workmux.core import (Pane, Tmux, WorkmuxError, Workspace, sidebar_width, tmux_argument,
-                          validate_directory, validate_label)
+from workmux.cli import main, resolve_session
+from workmux.core import (Pane, Tmux, WorkmuxError, Session, sidebar_width, tmux_argument,
+                          validate_directory, validate_name)
 from workmux.sidebar import visible_offset
 from workmux.team_worker import _launch
 from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args, _resolve_launch
 
 
 class InputTests(unittest.TestCase):
-    def test_labels_allow_spaces_but_reject_tmux_and_shell_syntax(self):
-        for label in ("project-a", "My Project", "123", "a_b"):
-            self.assertEqual(validate_label(label), label)
-        for label in ("", "-a", "a.b", "a:b", "a;touch x", "a\nb", "a\tb", "a" * 65):
-            with self.subTest(label=label), self.assertRaises(WorkmuxError):
-                validate_label(label)
+    def test_names_allow_spaces_but_reject_tmux_and_shell_syntax(self):
+        for name in ("project-a", "My Project", "123", "a_b"):
+            self.assertEqual(validate_name(name), name)
+        for name in ("", "-a", "a.b", "a:b", "a;touch x", "a\nb", "a\tb", "a" * 65):
+            with self.subTest(name=name), self.assertRaises(WorkmuxError):
+                validate_name(name)
 
     def test_directory_validation_resolves_paths_and_rejects_non_directories(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -73,35 +73,35 @@ class InputTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0][:3], [executable, "-S", "/tmp/private"])
             self.assertEqual(dict(os.environ), environment)
 
-    def test_workspace_new_attach_uses_the_selected_server_and_private_tmux_executable(self):
+    def test_session_new_attach_uses_the_selected_server_and_private_tmux_executable(self):
         executable = "/private package/bin/tmux"
         environment = {"PATH": "/user/profile/bin"}
         socket = "/tmp/private socket"
         with patch.dict(os.environ, environment, clear=True), \
-                patch.object(Tmux, "new_workspace", return_value="$9") as create, \
+                patch.object(Tmux, "new_session", return_value="$9") as create, \
                 patch("workmux.cli.TMUX_EXECUTABLE", executable), \
                 patch("workmux.cli.subprocess.call", return_value=7) as call, \
                 patch("sys.stdout", new_callable=io.StringIO) as stdout:
-            self.assertEqual(main(["--socket", socket, "workspace", "new", "demo", "--attach"]), 7)
+            self.assertEqual(main(["--socket", socket, "session", "new", "demo", "--attach"]), 7)
             create.assert_called_once_with("demo", ".", create_directory=False, reuse_existing=False)
             call.assert_called_once_with([executable, "-S", socket, "attach-session", "-t", "$9"])
             self.assertEqual(stdout.getvalue(), "$9\n")
             self.assertEqual(dict(os.environ), environment)
 
-    def test_workspace_new_attach_inside_tmux_does_not_create_a_workspace(self):
+    def test_session_new_attach_inside_tmux_does_not_create_a_session(self):
         with patch.dict(os.environ, {"TMUX": "/tmp/current,123,0"}, clear=True), \
                 patch("workmux.cli.Tmux") as tmux, \
                 patch("workmux.cli.subprocess.call") as call, \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            self.assertEqual(main(["workspace", "new", "demo", "--attach"]), 1)
+            self.assertEqual(main(["session", "new", "demo", "--attach"]), 1)
             self.assertIn("Use --attach only from outside tmux.", stderr.getvalue())
-            tmux.return_value.new_workspace.assert_not_called()
+            tmux.return_value.new_session.assert_not_called()
             call.assert_not_called()
 
     def test_helper_preserves_shell_arguments(self):
         tmux = Tmux(socket="/tmp/socket ' with spaces")
-        command = shlex.split(tmux.helper("tab", "new", "my tab"))
-        self.assertEqual(command[-5:], ["--socket", tmux.socket, "tab", "new", "my tab"])
+        command = shlex.split(tmux.helper("window", "new", "my window"))
+        self.assertEqual(command[-5:], ["--socket", tmux.socket, "window", "new", "my window"])
 
     def test_helper_uses_the_module_without_checkout_launcher(self):
         with patch("workmux.core.__file__", "/tmp/installed/site-packages/workmux/core.py"), \
@@ -131,11 +131,11 @@ class InputTests(unittest.TestCase):
             result = subprocess.run(shlex.split(Tmux().helper("--help")), cwd=directory,
                                     env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Workspace sidebar", result.stdout)
+        self.assertIn("Session sidebar", result.stdout)
 
     def test_portable_helpers_use_the_entrypoint_and_quote_arguments(self):
-        command = shlex.split(Tmux(socket="/tmp/socket ' with spaces").helper("tab", "new", portable=True))
-        self.assertEqual(command, ["workmux", "--socket", "/tmp/socket ' with spaces", "tab", "new"])
+        command = shlex.split(Tmux(socket="/tmp/socket ' with spaces").helper("window", "new", portable=True))
+        self.assertEqual(command, ["workmux", "--socket", "/tmp/socket ' with spaces", "window", "new"])
 
     def test_config_contains_no_python_or_installation_paths(self):
         with patch("workmux.core.__file__", "/nix/store/example/site-packages/workmux/core.py"):
@@ -171,21 +171,22 @@ class InputTests(unittest.TestCase):
         tmux = Tmux()
         sidebar = Pane('%0', '$0', '@0', True, True, 36, 120, False, '/tmp')
         content = Pane('%1', '$0', '@0', False, False, 83, 120, False, '/tmp')
-        with patch.object(tmux, 'require_workspace'), patch.object(tmux, 'pane', return_value=sidebar), \
+        with patch.object(tmux, 'require_session'), patch.object(tmux, 'pane', return_value=sidebar), \
                 patch.object(tmux, 'panes', return_value=[sidebar, content]), \
-                patch.object(tmux, 'attention_tabs') as activity, patch.object(tmux, 'run') as run:
-            tmux.select_tab('$0', '@0', '%0', 'client', destination_pane='%1')
+                patch.object(tmux, 'attention_windows') as activity, patch.object(tmux, 'run') as run:
+            tmux.select_window('$0', '@0', '%0', 'client', destination_pane='%1')
         activity.assert_not_called()
         run.assert_any_call('select-pane', '-t', '%1')
 
-    def test_workspace_resolution_by_id_name_or_label(self):
-        with patch.object(Tmux, "workspaces", return_value=[
-            Workspace("$4", "demo-session", "demo", "/tmp"),
+    def test_session_resolution_by_id_or_name(self):
+        with patch.object(Tmux, "sessions", return_value=[
+            Session("$4", "demo-session", "/tmp"),
         ]):
-            for target in ("$4", "demo-session", "demo"):
-                self.assertEqual(resolve_workspace(Tmux(), target), "$4")
-            with self.assertRaises(WorkmuxError):
-                resolve_workspace(Tmux(), "missing")
+            for target in ("$4", "demo-session"):
+                self.assertEqual(resolve_session(Tmux(), target), "$4")
+            for target in ("demo", "missing"):
+                with self.assertRaises(WorkmuxError):
+                    resolve_session(Tmux(), target)
 
     def test_cli_error_is_actionable(self):
         with patch("sys.stderr", new_callable=io.StringIO) as stderr, patch.dict("os.environ", {}, clear=True):
@@ -201,7 +202,7 @@ class InputTests(unittest.TestCase):
         result = subprocess.CompletedProcess([], 1, "", "error connecting to socket (Permission denied)")
         with patch("subprocess.run", return_value=result):
             with self.assertRaisesRegex(WorkmuxError, "Permission denied"):
-                Tmux().workspaces()
+                Tmux().sessions()
 
     def test_config_and_configure_are_no_longer_public_commands(self):
         for command in ("config", "configure"):
@@ -302,11 +303,11 @@ class InputTests(unittest.TestCase):
         with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
                 patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.new_team") as new, \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            self.assertEqual(main(["--server", "other", "team", "new", "Review workspace startup"]), 1)
+            self.assertEqual(main(["--server", "other", "team", "new", "Review session startup"]), 1)
             self.assertIn("Omit --server and --socket", stderr.getvalue())
             tmux.assert_not_called()
             tmux.return_value.run.return_value = "5678"
-            self.assertEqual(main(["team", "new", "Review workspace startup"]), 1)
+            self.assertEqual(main(["team", "new", "Review session startup"]), 1)
             self.assertIn("server for a workmux pane has changed", stderr.getvalue())
             new.assert_not_called()
 

@@ -61,7 +61,7 @@ def main() -> None:
             for directory in (project / "main", project / "sidebar", base / "website", base / "dotfiles"):
                 repository(directory)
             (project / "sidebar" / "changes.txt").write_text("Demo changes\n")
-            session = tmux.new_workspace("workmux", str(project))
+            session = tmux.new_session("workmux", str(project))
             primary = next(pane.id for pane in tmux.panes(session) if not pane.sidebar)
             tmux.run("rename-window", "-t", primary, "sidebar")
             lower = tmux.split(primary, "down")
@@ -92,12 +92,12 @@ def main() -> None:
             ], project / "sidebar")
             tmux.report_agent_state(primary, "working")
             for name in ("website", "dotfiles"):
-                other = tmux.new_workspace(name, str(base / name))
+                other = tmux.new_session(name, str(base / name))
                 content = next(pane.id for pane in tmux.panes(other) if not pane.sidebar)
-                display(tmux, content, "Docs · navigation", ["  Demo workspace"], base / name)
+                display(tmux, content, "Docs · navigation", ["  Demo session"], base / name)
                 if name == "website":
                     tmux.report_agent_state(content, "working")
-            background = [(tmux.new_tab(primary, name), title, state) for name, title, state in (
+            background = [(tmux.new_window(primary, name), title, state) for name, title, state in (
                 ("review", "Pi · ready for review", "finished"),
                 ("plan", "Pi · awaiting input", "attention"),
                 ("logs", "Build logs", None),

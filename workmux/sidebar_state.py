@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from .checkouts import CheckoutCache
-from .core import ActivitySnapshot, Tab, Tmux, WorkmuxError, Workspace
+from .core import ActivitySnapshot, Session, Tmux, Window, WorkmuxError
 from .git_status import GitStatus, GitStatusCache
 
 
@@ -21,7 +21,7 @@ _ORPHAN_AFTER = 24 * 60 * 60
 
 @dataclass(frozen=True)
 class SidebarSnapshot:
-    workspaces: list[Workspace] = field(default_factory=list)
+    sessions: list[Session] = field(default_factory=list)
     activity: ActivitySnapshot = field(default_factory=lambda: ActivitySnapshot([], None, {}))
     checkout_windows: dict[tuple[str, str], str] = field(default_factory=dict)
     checkouts: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -35,36 +35,33 @@ def _rows(mapping):
 
 def _encode(snapshot: SidebarSnapshot) -> str:
     activity = snapshot.activity
-    # Keep the original state arrays readable by older sidebars sharing the cache.
-    git_states = {key: status.states if status is not None else None
-                  for key, status in snapshot.git_statuses.items()}
-    git_branches = {key: status.head for key, status in snapshot.git_statuses.items()
-                    if status is not None and status.head is not None}
-    return json.dumps({"workspaces": [asdict(workspace) for workspace in snapshot.workspaces],
-                       "tabs": [asdict(tab) for tab in activity.tabs], "publisher": activity.publisher,
+    return json.dumps({"sessions": [asdict(session) for session in snapshot.sessions],
+                       "windows": [asdict(window) for window in activity.windows], "publisher": activity.publisher,
                        "indicators": _rows(activity.indicators),
                        "checkout_windows": _rows(snapshot.checkout_windows),
-                       "checkouts": snapshot.checkouts, "git_states": git_states, "git_branches": git_branches,
+                       "checkouts": snapshot.checkouts,
+                       "git_statuses": {key: asdict(status) if status is not None else None
+                                        for key, status in snapshot.git_statuses.items()},
                        "previous_sessions": snapshot.previous_sessions},
                       separators=(",", ":"))
 
 
-def _tab(tab: dict) -> Tab:
-    return Tab(**{**tab, "roots": tuple(tab["roots"]), "agents": tuple(map(_tab, tab["agents"]))})
+def _window(window: dict) -> Window:
+    return Window(**{**window, "roots": tuple(window["roots"]),
+                     "agents": tuple(map(_window, window["agents"]))})
 
 
 def _decode(contents: str) -> SidebarSnapshot:
     data = json.loads(contents)
-    git_branches = data.get("git_branches", {})
     return SidebarSnapshot(
-        [Workspace(**workspace) for workspace in data["workspaces"]],
-        ActivitySnapshot([_tab(tab) for tab in data["tabs"]], data["publisher"],
+        [Session(**session) for session in data["sessions"]],
+        ActivitySnapshot([_window(window) for window in data["windows"]], data["publisher"],
                          {(session, window): state for session, window, state in data["indicators"]}),
         {(session, path): window for session, path, window in data["checkout_windows"]},
         {session: tuple(paths) for session, paths in data["checkouts"].items()},
-        {key: GitStatus(tuple(states), git_branches.get(key)) if states is not None else None
-         for key, states in data["git_states"].items()},
-        data.get("previous_sessions", {}),  # Older sidebars can still share this cache.
+        {key: GitStatus(tuple(status["states"]), status["head"]) if status is not None else None
+         for key, status in data["git_statuses"].items()},
+        data["previous_sessions"],
     )
 
 
@@ -135,7 +132,7 @@ class _SharedFile:
         # selector: aliases converge and restarted servers never inherit state.
         key = hashlib.sha256(os.fsencode(identity)).hexdigest()
         uid = os.getuid()
-        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v1-{uid}"
+        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v2-{uid}"
         directory.mkdir(mode=0o700, exist_ok=True)
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
@@ -199,10 +196,10 @@ class _LocalState:
 
     def snapshot(self) -> SidebarSnapshot:
         state = self.tmux.sidebar_snapshot()
-        checkouts = self.checkouts.snapshot(state.workspaces)
+        checkouts = self.checkouts.snapshot(state.sessions)
         directories = tuple({path for paths in checkouts.values() for path in paths})
-        return SidebarSnapshot(state.workspaces, state.activity, state.checkout_windows, checkouts,
-                               self.git.snapshot(state.workspaces, directories), state.previous_sessions)
+        return SidebarSnapshot(state.sessions, state.activity, state.checkout_windows, checkouts,
+                               self.git.snapshot(state.sessions, directories), state.previous_sessions)
 
     def close(self) -> None:
         self.git.close()

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from workmux.cli import main
-from workmux.core import Pane, Tab, Tmux, WorkmuxError, Workspace, _agent_state
+from workmux.core import Pane, Window, Tmux, WorkmuxError, Session, _agent_state
 from workmux.sidebar import SidebarRow, draw_row, sidebar_rows, status_attributes
 
 
@@ -47,15 +47,15 @@ class AgentStateTests(unittest.TestCase):
             'malformed row\n'
         )
         with patch.object(Tmux, "run", return_value=output) as run:
-            tabs = Tmux().attention_tabs()
-        self.assertEqual(tabs, [Tab("$1", "@2", 1, "logs", "alert"),
-                                Tab("$1", "@1", 2, "build", "attention", "%3", agents=(
-                                    Tab("$1", "@1", 2, "build", "attention", "%3"),
-                                    Tab("$1", "@1", 2, "build", "working", "%2"),
-                                    Tab("$1", "@1", 2, "build", "finished", "%1"))),
-                                Tab("$1", "@3", 3, "silence", "alert"),
-                                Tab("$2", "@5", 0, "review", "finished", "%8", agents=(
-                                    Tab("$2", "@5", 0, "review", "finished", "%8"),))])
+            windows = Tmux().attention_windows()
+        self.assertEqual(windows, [Window("$1", "@2", 1, "logs", "alert"),
+                                Window("$1", "@1", 2, "build", "attention", "%3", agents=(
+                                    Window("$1", "@1", 2, "build", "attention", "%3"),
+                                    Window("$1", "@1", 2, "build", "working", "%2"),
+                                    Window("$1", "@1", 2, "build", "finished", "%1"))),
+                                Window("$1", "@3", 3, "silence", "alert"),
+                                Window("$2", "@5", 0, "review", "finished", "%8", agents=(
+                                    Window("$2", "@5", 0, "review", "finished", "%8"),))])
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[:3], ("list-panes", "-a", "-F"))
 
@@ -66,25 +66,25 @@ class AgentStateTests(unittest.TestCase):
                 with patch.object(Tmux, "run", side_effect=[line.replace("{flags}", "!"),
                                                            line.replace("{flags}", "*")]) as run:
                     tmux = Tmux()
-                    agent = Tab("$0", "@0", 1, "work", state, "%0")
-                    self.assertEqual(tmux.attention_tabs(), [Tab("$0", "@0", 1, "work", state, "%0",
+                    agent = Window("$0", "@0", 1, "work", state, "%0")
+                    self.assertEqual(tmux.attention_windows(), [Window("$0", "@0", 1, "work", state, "%0",
                                                               agents=(agent,))])
-                    expected = [Tab("$0", "@0", 1, "work", "working", "%0", agents=(agent,))] if state == "working" else []
-                    self.assertEqual(tmux.attention_tabs(), expected)
+                    expected = [Window("$0", "@0", 1, "work", "working", "%0", agents=(agent,))] if state == "working" else []
+                    self.assertEqual(tmux.attention_windows(), expected)
                     self.assertEqual(run.call_count, 2)  # Snapshotting does not mutate reports/options.
 
     def test_cleared_attention_falls_back_to_another_working_agent(self):
         output = ('$0\t@0\t1\t*\t%0\t\t0\t{"state":"attention"}\t\t\t\twork\n'
                   '$0\t@0\t1\t*\t%1\t\t0\t{"state":"working"}\t\t\t\twork')
         with patch.object(Tmux, "run", return_value=output):
-            self.assertEqual(Tmux().attention_tabs(), [Tab("$0", "@0", 1, "work", "working", "%1",
-                agents=(Tab("$0", "@0", 1, "work", "working", "%1"),))])
+            self.assertEqual(Tmux().attention_windows(), [Window("$0", "@0", 1, "work", "working", "%1",
+                agents=(Window("$0", "@0", 1, "work", "working", "%1"),))])
 
     def test_stale_pid_does_not_mask_native_alert_and_window_name_keeps_tabs(self):
         output = '$0\t@0\t1\t!\t%0\t\t0\t{"state":"working","pid":123}\t\tstale title\tstale border\tname\twith tab'
         with patch.object(Tmux, "run", return_value=output), \
                 patch("workmux.core.os.kill", side_effect=ProcessLookupError):
-            self.assertEqual(Tmux().attention_tabs(), [Tab("$0", "@0", 1, "name\twith tab", "alert")])
+            self.assertEqual(Tmux().attention_windows(), [Window("$0", "@0", 1, "name\twith tab", "alert")])
 
     def test_titles_follow_winning_agent_and_empty_titles_fall_back(self):
         output = ('\u00240\t@0\t1\t!\t%0\t\t0\t{"state":"working"}\t\tworker\t\twork\n'
@@ -92,23 +92,23 @@ class AgentStateTests(unittest.TestCase):
                   '\u00240\t@0\t1\t!\t%2\t1\t0\t{"state":"attention"}\t\tsidebar\t\twork\n'
                   '\u00240\t@0\t1\t!\t%3\t\t1\t{"state":"attention"}\t\tdead\t\twork')
         with patch.object(Tmux, 'run', return_value=output) as run:
-            tab = Tmux().attention_tabs()[0]
-        self.assertEqual(tab.name, 'work')
-        self.assertEqual(tab.title, 'π - workmux')
-        self.assertEqual(tab.pane, '%1')
+            window = Tmux().attention_windows()[0]
+        self.assertEqual(window.name, 'work')
+        self.assertEqual(window.title, 'π - workmux')
+        self.assertEqual(window.pane, '%1')
         self.assertEqual(run.call_count, 1)
-        workspace = Workspace('$0', 'workspace', '', '/jobs')
-        self.assertTrue(sidebar_rows([workspace], [tab])[1].text.endswith('1:π - workmux'))
+        session = Session('$0', 'session', '/jobs')
+        self.assertTrue(sidebar_rows([session], [window])[1].text.endswith('1:π - workmux'))
         for title in ('', '   '):
             with patch.object(Tmux, 'run', return_value=output.splitlines()[1].replace('π - workmux', title)):
-                tab = Tmux().attention_tabs()[0]
-            self.assertIsNone(tab.title)
-            self.assertTrue(sidebar_rows([workspace], [tab])[1].text.endswith('1:work'))
+                window = Tmux().attention_windows()[0]
+            self.assertIsNone(window.title)
+            self.assertTrue(sidebar_rows([session], [window])[1].text.endswith('1:work'))
 
     def test_titles_are_used_in_checkout_groups_and_sanitized(self):
-        tab = Tab('$0', '@0', 1, 'work', 'working', '%0', ('/jobs/repo',), 'π\x1b\x07 title')
-        workspace = Workspace('$0', 'workspace', '', '/jobs')
-        rows = sidebar_rows([workspace], [tab], checkouts={'$0': ('/jobs/repo',)})
+        window = Window('$0', '@0', 1, 'work', 'working', '%0', ('/jobs/repo',), 'π\x1b\x07 title')
+        session = Session('$0', 'session', '/jobs')
+        rows = sidebar_rows([session], [window], checkouts={'$0': ('/jobs/repo',)})
         self.assertTrue(rows[-1].text.endswith('1:π   title'))
         self.assertEqual(rows[-1].key, ('$0', '%0'))
 
@@ -116,19 +116,19 @@ class AgentStateTests(unittest.TestCase):
         output = ('$0\t@0\t2\t!\t%7\t\t0\t{"state":"working","root":"/jobs/repo"}\t0\tleft\t\twork\n'
                   '$0\t@0\t2\t!\t%9\t\t0\t{"state":"attention","root":"/jobs/repo"}\t3\tright\t\twork\n'
                   '$0\t@1\t4\t!\t%8\t\t0\t\t1\tshell\t\tlogs')
-        workspace = Workspace('$0', 'workspace', '', '/jobs')
+        session = Session('$0', 'session', '/jobs')
         with patch.object(Tmux, 'run', return_value=output):
-            tabs = Tmux().attention_tabs()
-        self.assertEqual(tabs[0].pane_index, 3)
-        self.assertEqual([agent.pane_index for agent in tabs[0].agents], [3, 0])
+            windows = Tmux().attention_windows()
+        self.assertEqual(windows[0].pane_index, 3)
+        self.assertEqual([agent.pane_index for agent in windows[0].agents], [3, 0])
         for checkouts in ({}, {'$0': ('/jobs/repo',)}):
-            rows = sidebar_rows([workspace], tabs, checkouts=checkouts)
+            rows = sidebar_rows([session], windows, checkouts=checkouts)
             agents = [row for row in rows if row.pane]
             self.assertEqual([row.text.rsplit(' ', 1)[-1] for row in agents],
                              ['2.3:right', '2.0:left'])
             self.assertTrue(rows[-1].text.endswith('4:logs'))
         with patch.object(Tmux, 'run', return_value=output.replace('\t3\tright', '\t5\tright')):
-            changed = sidebar_rows([workspace], Tmux().attention_tabs())
+            changed = sidebar_rows([session], Tmux().attention_windows())
         self.assertEqual([row.key for row in rows if row.pane],
                          [row.key for row in changed if row.pane])
         self.assertTrue(changed[1].text.endswith('2.5:right'))
@@ -136,7 +136,7 @@ class AgentStateTests(unittest.TestCase):
     def test_native_alerts_do_not_use_unreported_pane_titles(self):
         line = '$0\t@0\t1\t!\t%0\t\t0\t\t\tterminal title\tterminal border\twork'
         with patch.object(Tmux, 'run', return_value=line):
-            self.assertEqual(Tmux().attention_tabs(), [Tab('$0', '@0', 1, 'work', 'alert')])
+            self.assertEqual(Tmux().attention_windows(), [Window('$0', '@0', 1, 'work', 'alert')])
 
     def test_report_sets_only_pane_metadata_and_idle_clears_it(self):
         pane = Pane("%4", "$0", "@0", False, True, 95, 120, False, "/tmp")
@@ -174,15 +174,15 @@ class AgentStateTests(unittest.TestCase):
                             line('%5', 'working', '/dead', dead='1')])
         with patch.object(Tmux, 'run', return_value=output) as run, \
                 patch('workmux.core.os.kill', side_effect=ProcessLookupError):
-            tab = Tmux().attention_tabs()[0]
-        self.assertEqual(tab.state, 'attention')
-        self.assertEqual(tab.roots, ('/job/api', '/job/ui', None))
-        self.assertEqual([(agent.pane, agent.roots) for agent in tab.agents],
+            window = Tmux().attention_windows()[0]
+        self.assertEqual(window.state, 'attention')
+        self.assertEqual(window.roots, ('/job/api', '/job/ui', None))
+        self.assertEqual([(agent.pane, agent.roots) for agent in window.agents],
                          [('%1', ('/job/api',)), ('%2', ('/job/ui',)), ('%3', ())])
         self.assertEqual(run.call_count, 1)
 
-    def test_each_pane_is_a_workspace_child_regardless_of_reported_roots(self):
-        workspace = Workspace('$1', 'job', '', '/job')
+    def test_each_pane_is_a_session_child_regardless_of_reported_roots(self):
+        session = Session('$1', 'job', '/job')
         cases = [
             [['/job'], ['/job/api']],
             [['/job/api'], ['/job/ui']],
@@ -201,14 +201,14 @@ class AgentStateTests(unittest.TestCase):
                     report = json.dumps({'state': 'finished', 'root': '/elsewhere'})
                     lines.append(f'$1\t@1\t1\t{flags}\t%9\t\t0\t{report}\t9\tpassive\t\twork')
                     with patch.object(Tmux, 'run', return_value='\n'.join(lines)):
-                        tabs = Tmux().attention_tabs()
-                    rows = sidebar_rows([workspace], tabs,
+                        windows = Tmux().attention_windows()
+                    rows = sidebar_rows([session], windows,
                                         checkouts={'$1': ('/job/api', '/job/ui')})
                     agents = {row.pane: row for row in rows if row.pane}
                     for row in agents.values():
                         self.assertTrue(row.text.startswith(('├ ✦', '└ ✦')))
                     self.assertTrue(all(f'%{index}' in agents for index in range(len(roots))))
-                    self.assertEqual(tabs[0].state, 'working')
+                    self.assertEqual(windows[0].state, 'working')
                     self.assertEqual('%9' in agents, flags == '!')
 
     def test_multiple_root_sessions_in_one_pane_are_reported_and_snapshotted(self):
@@ -219,7 +219,7 @@ class AgentStateTests(unittest.TestCase):
         self.assertEqual(report, {'state': 'working', 'roots': ['/job/api', '/job/api/src']})
         line = '$0\t@0\t1\t*\t%4\t\t0\t' + json.dumps(report) + '\t\t\t\twork'
         with patch.object(Tmux, 'run', return_value=line):
-            self.assertEqual(Tmux().attention_tabs()[0].roots, ('/job/api', '/job/api/src'))
+            self.assertEqual(Tmux().attention_windows()[0].roots, ('/job/api', '/job/api/src'))
         with patch('workmux.cli.Tmux') as tmux:
             self.assertEqual(main(['agent', 'state', 'working', '--pane', '%4',
                                    '--root', '/job/api', '--root', '/job/ui']), 0)
@@ -313,23 +313,23 @@ class SidebarTreeTests(unittest.TestCase):
                         (2, 0, "▲", (attr & ~curses.A_DIM) | colors.get("alert", 0)),
                     ])
 
-    def test_idle_tabs_are_hidden_and_children_are_in_window_order(self):
-        workspaces = [Workspace("$1", "one", "first", "/tmp"), Workspace("$2", "two", "second", "/tmp")]
-        tabs = [Tab("$1", "@3", 3, "done", "finished"),
-                Tab("$1", "@2", 2, "question", "attention"),
-                Tab("$1", "@1", 1, "build", "working"),
-                Tab("$1", "@0", 0, "idle", "idle"),
-                Tab("$2", "@4", 1, "logs", "alert"),
-                Tab("$9", "@9", 0, "unmanaged", "working")]
-        rows = sidebar_rows(workspaces, tabs)
+    def test_idle_windows_are_hidden_and_children_are_in_window_order(self):
+        sessions = [Session("$1", "one", "/tmp"), Session("$2", "two", "/tmp")]
+        windows = [Window("$1", "@3", 3, "done", "finished"),
+                Window("$1", "@2", 2, "question", "attention"),
+                Window("$1", "@1", 1, "build", "working"),
+                Window("$1", "@0", 0, "idle", "idle"),
+                Window("$2", "@4", 1, "logs", "alert"),
+                Window("$9", "@9", 0, "unmanaged", "working")]
+        rows = sidebar_rows(sessions, windows)
         self.assertEqual([row.key for row in rows], [("$1", None), ("$1", "@1"), ("$1", "@2"),
                                                     ("$1", "@3"), ("$2", None), ("$2", "@4")])
         self.assertEqual([row.text for row in rows], ["1:one", "├ ✦ 1:build", "├ ✦ 2:question",
                                                      "└ ✦ 3:done", "2:two", "└ 1:logs"])
 
-    def test_workspace_positions_change_without_changing_row_identity(self):
-        alpha = Workspace("$8", "alpha", "old label", "/tmp")
-        beta = Workspace("$2", "beta", "beta", "/tmp")
+    def test_session_positions_change_without_changing_row_identity(self):
+        alpha = Session("$8", "alpha", "/tmp")
+        beta = Session("$2", "beta", "/tmp")
         original = sidebar_rows([beta], [])
         reordered = sidebar_rows([alpha, beta], [])
         self.assertEqual(original[0].text, "1:beta")
@@ -338,15 +338,15 @@ class SidebarTreeTests(unittest.TestCase):
         self.assertEqual(original[0].key, reordered[1].key)
 
     def test_row_identity_survives_renames_and_index_changes(self):
-        workspace = Workspace("$1", "one", "name", "/tmp")
-        original = sidebar_rows([workspace], [Tab("$1", "@3", 3, "old", "working")])
-        changed = sidebar_rows([workspace], [Tab("$1", "@3", 1, "new", "attention")])
+        session = Session("$1", "one", "/tmp")
+        original = sidebar_rows([session], [Window("$1", "@3", 3, "old", "working")])
+        changed = sidebar_rows([session], [Window("$1", "@3", 1, "new", "attention")])
         self.assertEqual(original[1].key, changed[1].key)
         self.assertNotEqual(original[1].text, changed[1].text)
 
     def test_labels_cannot_inject_terminal_controls(self):
-        rows = sidebar_rows([Workspace("$1", "bad\x1b\tname", "unused", "/tmp")],
-                            [Tab("$1", "@1", 1, "window\x07\x1b\tname", "working")])
+        rows = sidebar_rows([Session("$1", "bad\x1b\tname", "/tmp")],
+                            [Window("$1", "@1", 1, "window\x07\x1b\tname", "working")])
         self.assertEqual(rows[0].text, "1:bad  name")
         self.assertNotIn("\x1b", rows[1].text)
         self.assertNotIn("\x07", rows[1].text)

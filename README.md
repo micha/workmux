@@ -1,14 +1,14 @@
 # workmux
 
 Keep projects, Git checkouts, and agent activity visible in a tmux sidebar.
-Workspaces are enabled tmux sessions, tabs are windows, and each window gets a
-left sidebar beside your ordinary terminal panes.
+Enable it per tmux session; each window gets a left sidebar beside your
+ordinary terminal panes.
 
 Start tmux with your normal configuration, then enable workmux in the sessions
 you choose. Optional Pi, OpenCode, Codex, and Claude Code integrations add
 agent-state indicators and desktop notifications.
 
-![Workmux sidebar with workspaces, Git checkout indicators, and split terminal panes](docs/demo.png)
+![Workmux sidebar with sessions, Git checkout indicators, and split terminal panes](docs/demo.png)
 
 *Isolated demo with simulated agent activity and terminal output.*
 
@@ -97,7 +97,7 @@ bind-key W run-shell -b 'workmux --socket "#{socket_path}" enable --pane "#{pane
 # set -g @workmux-checkout-max-depth 3
 
 # Optional prefix bindings; these replace any existing bindings for these keys.
-# Up/Down includes all tmux sessions, not only workmux workspaces.
+# Up/Down includes all tmux sessions, not only workmux sessions.
 # bind-key Up switch-client -p
 # bind-key Down switch-client -n
 # bind-key Left previous-window
@@ -113,7 +113,7 @@ bind-key W run-shell -b 'workmux --socket "#{socket_path}" enable --pane "#{pane
 # Passthrough allows arbitrary terminal controls: enable only for trusted workloads.
 # set -g allow-passthrough all
 
-# Optional: activity symbols beside tab names. Uncomment both lines.
+# Optional: activity symbols beside window names. Uncomment both lines.
 # These replace your window formats; adapt them if you already customize the bar.
 # set -g window-status-format ' #{?#{&&:#{==:#{@workmux},1},#{@workmux-agent-indicator}},#{@workmux-agent-indicator} ,}#I:#W#F '
 # set -g window-status-current-format ' #{?#{&&:#{==:#{@workmux},1},#{@workmux-agent-indicator}},#{@workmux-agent-indicator} ,}#I:#W#F '
@@ -143,7 +143,7 @@ split, and layout bindings to leave room for the sidebar. The same bindings keep
 their original behavior in other sessions. No config files are edited; startup
 hooks and additional keybindings are opt-in.
 
-Repeat `workmux enable` in other sessions to list them as workspaces. After
+Repeat `workmux enable` in other sessions to list them in the sidebar. After
 reloading your tmux config, run it again to update binding adaptations and add
 missing sidebars without duplicating existing ones.
 
@@ -157,7 +157,7 @@ Your existing keys remain in effect. With stock tmux bindings:
 
 | Key sequence | Action after enabling |
 | --- | --- |
-| prefix, c | Create a tab with a sidebar |
+| prefix, c | Create a window with a sidebar |
 | prefix, % / prefix, " | Split content right / down |
 | prefix, Alt+1–5 | Apply a standard layout to content |
 | prefix, Space | Cycle layouts |
@@ -167,14 +167,14 @@ Newer tmux versions also bind Alt+6–7 to mirrored layouts. Workmux adapts the
 bindings you have; it does not add missing keys. Use `workmux layout --help`
 for all available layouts.
 
-Click a workspace in the sidebar if tmux mouse support is enabled. The current
-workspace is bold and marked with `›` next to the status gutter. When exactly one
-client is attached to the current workspace, `-` marks the listed workspace that
-`switch-client -l` would return to. Other workspaces and their child rows are
+Click a session in the sidebar if tmux mouse support is enabled. The current
+session is bold and marked with `›` next to the status gutter. When exactly one
+client is attached to the current session, `-` marks the listed session that
+`switch-client -l` would return to. Other sessions and their child rows are
 dimmed, but the `-` and gutter symbols stay undimmed. Tree branches are always
-dimmed. Selection restores the destination session's selected tab.
+dimmed. Selection restores the destination session's selected window.
 
-Workspaces are ordered by session name and labeled `<index>:<session-name>`,
+Sessions are ordered by session name and labeled `<index>:<session-name>`,
 for example `1:workmux`. These 1-based positions can change when sessions are
 added, removed, or renamed; they are not tmux session IDs.
 
@@ -211,9 +211,9 @@ a named preset instead.
 
 ### Checkouts and worktrees
 
-A workspace can be a repository or a directory containing several repositories
+A session's saved directory can be a repository or contain several repositories
 or worktrees. Discovered checkouts appear as `⎇` rows labeled with the directory
-basename. Checkouts and agents are direct children of the workspace:
+basename. Checkouts and agents are direct children of the session:
 
 ```text
  ›1:job
@@ -227,15 +227,15 @@ basename. Checkouts and agents are direct children of the workspace:
 Checkout labels may repeat when directories share a basename; each row still
 targets its own full checkout path.
 
-Select a checkout to open a tab in that directory **within the parent workspace**.
-Later selections focus the same tab, even after renaming it or changing its shell
-directory. Closing the tab allows the next selection to open a fresh one.
-Discovery itself creates no tabs, repositories, branches, or worktrees.
+Select a checkout to open a window in that directory **within the parent session**.
+Later selections focus the same window, even after renaming it or changing its shell
+directory. Closing the window allows the next selection to open a fresh one.
+Discovery itself creates no windows, repositories, branches, or worktrees.
 
 Discovery runs in the background, normally every five seconds, up to six levels
-below the saved workspace directory, including inside existing checkouts. It
+below the saved session directory, including inside existing checkouts. It
 recognizes repositories and linked worktrees without relying on naming conventions.
-Worktrees outside the workspace and discovered directory symlinks are excluded;
+Worktrees outside the saved session directory and discovered directory symlinks are excluded;
 file contents and `.git` contents are not scanned. Large trees may be only
 partially listed. Paths containing tabs or newlines are unsupported.
 
@@ -248,28 +248,28 @@ these limits.
 
 </details>
 
-Set the maximum depth globally or override it for one workspace session:
+Set the maximum depth globally or override it for one session:
 
 ```sh
 tmux set-option -g @workmux-checkout-max-depth 6
-tmux set-option -t my-workspace @workmux-checkout-max-depth 3
+tmux set-option -t my-session @workmux-checkout-max-depth 3
 ```
 
 Changes trigger a new background scan without restarting sidebars. Depth counts
-directory levels below the saved workspace directory: `worktrees/team/backend`
-is depth 3. A value of `0` disables discovery below the workspace root. Unset,
+directory levels below the saved session directory: `worktrees/team/backend`
+is depth 3. A value of `0` disables discovery below the session root. Unset,
 negative, or invalid values use the default of 6. Higher depths remain subject
 to the other scan budgets.
 
-Every checkout has its own Git status. The workspace's Git status still refers
+Every checkout has its own Git status. The session's Git status still refers
 only to its saved directory, not an aggregate of nested repositories.
-Removing a checkout removes its discovered row, **not its live tabs or content**.
-Agent rows remain direct children of the workspace. Workmux does not manage
+Removing a checkout removes its discovered row, **not its live windows or content**.
+Agent rows remain direct children of the session. Workmux does not manage
 pushes, pull requests, or checkout cleanup.
 
 ### Git status
 
-Workspace and checkout rows show the checked-out branch after a single space,
+Session and checkout rows show the checked-out branch after a single space,
 for example `1:workmux` *main* or `└ ⎇ api` *feat/login*. A detached HEAD shows
 its seven-character commit ID instead. If the sidebar's terminal doesn't
 advertise italic support, it puts the suffix in parentheses. Non-Git directories
@@ -277,7 +277,7 @@ show no suffix. In a narrow sidebar the suffix is shortened or hidden before the
 name is truncated.
 
 Rows also show at most one Git symbol in the undimmed left gutter, for example
-`↑›1:workmux` for the current workspace. Workspace Git information uses the saved
+`↑›1:workmux` for the current session. Session Git information uses the saved
 directory (the content pane directory when first enabled), not the shell's current
 directory. Checkout rows use their own checkout directory.
 
@@ -308,7 +308,7 @@ navigation.
 
 ### Activity tree
 
-Agent panes and tabs with native tmux alerts appear beneath their workspace,
+Agent panes and windows with native tmux alerts appear beneath their session,
 alongside checkouts:
 
 ```text
@@ -328,17 +328,17 @@ alongside checkouts:
 | `▲` | Amber | Other tmux alert: bell, monitored activity, or silence |
 
 Agent status and native alert symbols occupy the left gutter and aren't dimmed
-by inactive workspaces. Amber falls back to yellow on basic color terminals.
+by inactive sessions. Amber falls back to yellow on basic color terminals.
 Without color support the triangles look the same. On terminals that support
 dim text, the red heart repeats a double beat every second: dim for 700 ms,
 bright for 100 ms, dim for 100 ms, bright for 100 ms. The `✦` identifies an
 agent row. Each active agent pane gets its own row, even when several share a
-tab. Selecting one focuses that pane, including in another workspace.
+window. Selecting one focuses that pane, including in another session.
 
 Labels use `window.pane:title`, for example `2.1:build`, using the pane's terminal
-title or falling back to the tab name. Rows follow window-index order beneath
-checkouts; within a tab, attention comes before working, then finished. Renaming
-or rearranging panes does not break navigation. Idle tabs without alerts are hidden.
+title or falling back to the window name. Rows follow window-index order beneath
+checkouts; within a window, attention comes before working, then finished. Renaming
+or rearranging panes does not break navigation. Idle windows without alerts are hidden.
 
 **Attention and finished states require a pending tmux alert.** Clearing the alert
 hides those rows; working agents remain visible without an alert. Other native
@@ -350,28 +350,28 @@ Agent states are explicitly reported, not guessed from running commands; stale
 reports are ignored when the integration supplies a process ID. Native tmux
 alerts need no integration, but their monitoring settings remain your responsibility.
 
-### Closing tabs and workspaces
+### Closing windows and sessions
 
-When the last content pane in a tab closes, workmux closes the whole tab,
-including its sidebar. If the tab is linked to other tmux sessions, it closes in
-all of them. Other tabs stay open. Closing a workspace's final tab ends the
-workspace; no shell is respawned.
+When the last content pane in a window closes, workmux closes the whole window,
+including its sidebar. If the window is linked to other tmux sessions, it closes in
+all of them. Other windows stay open. Closing a session's final window ends the
+session; no shell is respawned.
 
 This also applies when the last shell exits naturally or is closed with tmux's
 pane-kill command. Cleanup happens on the sidebar's next refresh, normally within
 400 ms. Your tmux settings still apply: `remain-on-exit` can retain a dead content
-pane, `renumber-windows` controls whether the remaining tabs are renumbered, and
+pane, `renumber-windows` controls whether the remaining windows are renumbered, and
 `detach-on-destroy` controls whether a client detaches or switches to another
-session when the workspace ends.
+session when the session ends.
 
 ## CLI helpers
 
 ```sh
-workmux workspace list
-workmux workspace new project-b --dir /path/to/project-b
-workmux workspace select project-b
-workmux workspace select --index 3
-workmux tab new editor
+workmux session list
+workmux session new project-b --dir /path/to/project-b
+workmux session select project-b
+workmux session select --index 3
+workmux window new editor
 workmux split right
 workmux split down
 workmux layout tiled
@@ -383,13 +383,17 @@ workmux sidebar toggle-focus
 Inside tmux, commands default to its server. Outside tmux, the default server is
 named `workmux`. Explicit `--server NAME` or `--socket PATH` overrides inference
 and must appear before the subcommand. Pane-oriented commands accept `--pane ID`.
-`workspace select` requires an attached client. Its `--index N` refers to the
-workspace's 1-based sidebar position, not a tmux ID or a checkout/agent row.
-Prefer names or IDs in scripts, since positions can change. A positional numeric
-target selects a workspace with that name.
+`session list` prints tab-separated session ID, name, and saved directory.
+With `--json`, each object has `id`, `name`, `directory`, and
+`checkout_max_depth`. Names follow tmux renames; there is no separate display label.
 
-From outside tmux, use tmux itself to attach to an existing workspace. For
-example, if `workmux workspace list` reports `$3` on the default workmux server:
+`session select` requires an attached client. Its `--index N` refers to the
+session's 1-based sidebar position, not a tmux ID or a checkout/agent row.
+Prefer names or IDs in scripts, since positions can change. A positional numeric
+target selects a session with that name.
+
+From outside tmux, use tmux itself to attach to an existing session. For
+example, if `workmux session list` reports `$3` on the default workmux server:
 
 ```sh
 tmux -L workmux attach-session -t '$3'
@@ -411,14 +415,14 @@ source <(workmux completion bash)
 ```
 
 Add that line to `~/.bashrc` to enable it in future shells. Tab completes
-subcommands, flags, fixed choices, and paths. It also offers live workspace
+subcommands, flags, fixed choices, and paths. It also offers live session
 names and indexes, pane IDs, and attached clients. It follows the command's
 server selection: pass `--server` or `--socket` before the subcommand to query a
 different server. Completion never starts a tmux server or runs a workmux action.
 
-### Create a workspace interactively
+### Create a session interactively
 
-Run `workmux workspace new --interactive` in a terminal with Python's `readline`
+Run `workmux session new --interactive` in a terminal with Python's `readline`
 module. Tab completes directories, `~` expands, and spaces in paths don't need
 quotes. The directory prompt starts with `.` (or the `--dir` value) already
 filled in. Edit it or press Enter to accept it. Workmux uses the resolved
@@ -426,49 +430,49 @@ directory's basename unless that name is taken or invalid. Missing directories
 are created after the prompts. Ctrl-C cancels.
 
 If the default name is in use, the name prompt starts with it filled in. Press
-Enter to reopen the workspace when the name and directory match. If the name is
-taken by a different workspace or a native tmux session, edit it.
+Enter to reopen the session when the name and directory match. If the name belongs
+to a session in another directory or a session not enabled in workmux, edit it.
 
 On the current tmux server, the interactive command switches the invoking
-session's client to the workspace. It requires exactly one attached client in
-that session. Outside tmux, add `--attach` to open the workspace; otherwise the
+session's client to the selected session. It requires exactly one attached
+client in the source session. Outside tmux, add `--attach` to open the session; otherwise the
 command does not attach a client.
 
 To open the prompts in a tmux popup, optionally add this alias to your tmux
 config (choose another index if 100 is in use):
 
 ```tmux
-set -s command-alias[100] 'wn=display-popup -EE -T "New workspace" -d "#{pane_current_path}" workmux workspace new --interactive'
+set -s command-alias[100] 'wn=display-popup -EE -T "New session" -d "#{pane_current_path}" workmux session new --interactive'
 ```
 
 Press prefix, then `:`, type `wn`, and press Enter. The popup starts in the
 active pane's directory; directory completion works inside the popup, not at
 tmux's `:` prompt.
 
-### Start a Pi team in a new tab
+### Start a Pi team in a new window
 
 Install or update the Workmux Pi extension with `workmux install pi` for PID
 registration and role guidance, and put `pi` on your `PATH`. From a shell or
-Pi's `bash` tool in a workmux workspace, run:
+Pi's `bash` tool in a workmux session, run:
 
 ```sh
-workmux team new 'Review workspace startup'
+workmux team new 'Review session startup'
 ```
 
-Workmux inserts the new tab after the calling tab without switching to it or
-changing the calling tab's focus or layout. The team tab has a sidebar and
+Workmux inserts the new window after the calling window without switching to it or
+changing the calling window's focus or layout. The team window has a sidebar and
 three side-by-side Pi panes: lead, teammate 1 (the liaison), and teammate 2.
 They use the tmux session environment with the caller's `PATH` and working
 directory. They share files, not chat history. There is no automatic
 assignment or edit isolation.
 
-The required task name becomes the tab title and the default name of a fresh
-lead Pi session. In a plain team, the teammates start fresh sessions named
+The required task name becomes the window name and the default name of a fresh
+lead Pi session. In a plain team, the teammates start fresh Pi sessions named
 `NAME-teammate1` and `NAME-teammate2`, where `NAME` is the task name. Put
 per-run Pi arguments after `--`, for example
-`workmux team new 'Review workspace startup' -- --name 'Startup review lead'`.
-That explicit Pi name overrides only the lead's session name. If you ask Pi to
-resume an existing lead session, for example with `--continue` or `--session`,
+`workmux team new 'Review session startup' -- --name 'Startup review lead'`.
+That explicit Pi name overrides only the lead's Pi session name. If you ask Pi to
+resume an existing lead Pi session, for example with `--continue` or `--session`,
 Workmux does not set a default name for it. Pass `--name` (or `-n`) only if you
 want to rename it. `new` passes the arguments only to the lead and does not
 save them for later commands.
@@ -487,12 +491,12 @@ the launch. Plain Pi panes still close normally on exit. If a script used
 `--wait-for-pid`, remove the flag, pass a task name, and read `lead_pid` from
 the JSON instead of reading a bare PID.
 
-Run `workmux team status` from the team tab to see the role assignments and
-registered PIDs. From the calling tab, use `workmux team status --window @42`
+Run `workmux team status` from the team window to see the role assignments and
+registered PIDs. From the calling window, use `workmux team status --window @42`
 with your window ID.
 Assignments follow pane IDs, not positions or running processes. Closing a
-role's pane or moving it out of the tab marks it missing. Within the same
-workspace, tmux's `move-window` and `swap-window` can reorder whole tabs
+role's pane or moving it out of the window marks it missing. Within the same
+session, tmux's `move-window` and `swap-window` can reorder whole windows
 without changing assignments. With `--json`, status still returns just the
 registered teammate pair, for example `{"teammate 1": 172, "teammate 2": 173}`,
 or `null` when no current pair is available. Both workers must register
@@ -504,18 +508,18 @@ before a pair is available.
    Use a short, recognizable task name when creating the team.
 2. Keep the returned `window_id`. Use `lead_pid` to send the brief with your
    configured messaging tool (for example, `peer_send` from Peloton), or
-   select the team tab and give it to the lead directly. Ask once for an
+   select the team window and give it to the lead directly. Ask once for an
    acknowledgment: Pi registration is not proof of message delivery or
    messaging readiness. Workmux supplies the role guidance, not the messaging
    tool, and does not enforce a communication route.
-3. If registration or delivery times out, inspect the existing tab with
+3. If registration or delivery times out, inspect the existing window with
    `workmux team status --window @42` (substitute your ID). Do not automatically
-   launch a duplicate or close the tab. The lead might still be starting,
+   launch a duplicate or close the window. The lead might still be starting,
    waiting for a Pi prompt to be resolved, or working on the brief.
 4. The lead coordinates work through the liaison. The teammates work as equals
    and cross-check one another's work. The lead raises questions or blockers
    with the assigner and sends back the pair's consolidated result.
-5. Close the launched tab with `workmux team kill --window @42` on the same
+5. Close the launched window with `workmux team kill --window @42` on the same
    tmux server. To select that server explicitly, run
    `workmux --socket "$SOCKET" team kill --window @42`.
 
@@ -524,9 +528,9 @@ calling pane. Pass a stable window ID when running outside tmux or using
 `--server` or `--socket`. Like tmux `kill-window`, it closes all panes and
 removes the window from all linked sessions. Success is silent.
 
-A plain team tab also closes automatically after its last Pi pane exits;
+A plain team window also closes automatically after its last Pi pane exits;
 exiting the lead alone does not close the others. `workmux team clear`
-forgets role assignments but does not close the tab or stop any process.
+forgets role assignments but does not close the window or stop any process.
 
 For a short launcher guide, run `workmux team --help`.
 
@@ -575,7 +579,7 @@ This starts the lead and reserves two empty worker panes. From the lead, run
 `workmux team reset --profile design 'Design startup checks'` to start both
 workers. For the build phase, run
 `workmux team reset --profile build 'Implement startup checks'` to replace
-both workers without renaming the tab or restarting the lead.
+both workers without renaming the window or restarting the lead.
 `workmux team status` shows the reserved panes or their profiles and any
 explicit mount rules reported by the launcher. `status --json` returns `null` until
 both workers register, then returns their Pi PID pair. Successful reset prints
@@ -583,12 +587,12 @@ the new pair in the same format.
 
 The required phase name is the base for the fresh worker Pi session names:
 `NAME-teammate1` and `NAME-teammate2`. An explicit Pi name overrides those
-defaults for both workers, and a resumed session is not renamed by default.
+defaults for both workers, and a resumed Pi session is not renamed by default.
 For example,
 `workmux team reset --profile design 'Design startup checks' -- --name 'Design review'`
 uses `Design review` for both workers. In a command-only profile, the command
 receives Pi arguments as shell positional parameters. Use `"$@"` to forward
-both the session name and other Pi arguments without splitting them. The `--`
+both the Pi session name and other Pi arguments without splitting them. The `--`
 in the command separates Bubblewrap options from Pi arguments.
 
 Selecting a profile runs project-controlled shell code, just like running a
@@ -600,8 +604,8 @@ do not load profile files. A custom command should start a fresh foreground
 interactive Pi by default and preserve the tmux and Workmux environment. Pass
 Pi naming and resume options through the team command. Only those per-run
 options determine whether Workmux supplies a default `--name`. If a profile
-always resumes a session and forwards the default name, Pi can rename that
-existing session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
+always resumes a Pi session and forwards the default name, Pi can rename that
+existing Pi session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
 installed Pi extension, and PIDs visible to Workmux. Workmux sets
 `WORKMUX_TEAM_PROFILE` and
 `WORKMUX_TEAM_ROLE` for the command, and a unique `WORKMUX_TEAM_LAUNCH_ID` for
@@ -632,12 +636,12 @@ the worker panes and retry with a corrected profile. Workmux refuses to replace
 missing or repurposed panes. Exited worker panes stay available for reset.
 Profile commands must not leave background jobs behind: Workmux checks that
 pane leaders and registered Pi processes exit, not that every descendant has
-stopped. Close the tab (for example, with `workmux team kill`) to end a managed
+stopped. Close the window (for example, with `workmux team kill`) to end a managed
 team, or use `workmux team clear` to forget its assignments without stopping
 any process.
 
 Teams created with the former standalone launcher are not migrated. Close
-those tabs and create teams using project profiles instead.
+those windows and create teams using project profiles instead.
 
 #### Mark team windows in the status bar
 
@@ -668,19 +672,19 @@ set -g pane-border-format '#{?#{E:@workmux-team-role},[#{E:@workmux-team-role}],
 non-member pane. The example falls back to the normal pane title for those panes.
 With this format, the sidebar also labels agent rows with their roles, for
 example `✦ 2.1:[lead]`. Workmux doesn't change your border settings. To update
-the role labels of an older tab, run `workmux team refresh` in that tab.
+the role labels of an older window, run `workmux team refresh` in that window.
 
 ### Optional isolated-server workflow
 
-From outside tmux, create a workspace on a separate server:
+From outside tmux, create a session on a separate server:
 
 ```sh
-workmux --server workmux-demo workspace new project-a --dir /path/to/project-a --attach
+workmux --server workmux-demo session new project-a --dir /path/to/project-a --attach
 ```
 
-A new server skips your tmux config and uses workmux defaults: top tabs, mouse
-support, and prefix followed by Up/Down for sessions, Left/Right for tabs, c for
-a new tab, s for sidebar focus, %/" for splits, and Alt+1–7/Space for layouts.
+A new server skips your tmux config and uses workmux defaults: a top status bar, mouse
+support, and prefix followed by Up/Down for sessions, Left/Right for windows, c for
+a new window, s for sidebar focus, %/" for splits, and Alt+1–7/Space for layouts.
 These defaults are not applied when enabling an existing server.
 
 After detaching, remove only the demonstration server with:
@@ -807,10 +811,10 @@ workmux agent state idle       # Clear the report
 ```
 
 Use `--pane PANE_ID` to target a pane and `--pid PID` to tie the report to the
-agent's lifetime. Only enabled workspaces display reports. Working shows without
+agent's lifetime. Only enabled sessions display reports. Working shows without
 an alert; attention and finished also require a bell or another monitored tmux
 alert. Bundled integrations send the bell automatically. Each pane has one
-report; the tab's indicator aggregates its agents. Optional absolute `--root`
+report; the window's indicator aggregates its agents. Optional absolute `--root`
 metadata does not change sidebar placement.
 
 ### Terminal setup
@@ -897,14 +901,14 @@ sidebars. Stock tmux bindings enable without adaptation warnings.
 
 ### Navigation bindings
 
-The optional prefix bindings use Up/Down for sessions, Left/Right for tabs, and
+The optional prefix bindings use Up/Down for sessions, Left/Right for windows, and
 s for sidebar focus. Previous/next session navigation includes sessions not
-enabled in workmux. Workspace order follows session names; there is no custom
+enabled in workmux. Session order follows session names; there is no custom
 reordering UI.
 
 ### Window status indicators
 
-To show activity beside tab names, uncomment both window formats in the config
+To show activity beside window names, uncomment both window formats in the config
 example and adapt them to your styling. The guard leaves other sessions with the
 usual index, name, and flags; `enable` does not install these formats.
 The `@workmux-agent-indicator` window option contains a plain activity symbol,
@@ -913,13 +917,13 @@ without colors or Git status, and is empty when idle. It uses distinct glyphs
 readable without color. It follows the sidebar's priority and alert-clearing
 rules without changing window names.
 
-At least one sidebar must be running on the server. The tab bar shows a steady
+At least one sidebar must be running on the server. The status bar shows a steady
 `♥` while an agent is working; only the sidebar pulses. This works without
 changing `status-interval`, even when it is zero.
 
 ## Limits and customization
 
-- The tab bar is tmux's status line, spanning the terminal at your configured
+- The status bar is tmux's status line, spanning the terminal at your configured
   position. Sidebars refresh activity about every 400 ms.
 - Layouts require at least two cells per pane dimension. Impossible layouts leave
   the previous layout unchanged.

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import ActivitySnapshot, Pane, Tab, Workspace
+from workmux.core import ActivitySnapshot, Pane, Window, Session
 from workmux.git_status import GitStatus
 from workmux.sidebar import (SidebarRow, _heart_pulse, _italic_attribute, draw_row, draw_text,
                              mouse_wheel_delta, run_sidebar, scroll_offset)
@@ -71,7 +71,7 @@ class TreeRenderingTests(unittest.TestCase):
         screen.getmaxyx.return_value = (20, 80)
         row = SidebarRow("$1", None, "2:repo", git_status=GitStatus(("dirty", "ahead")))
         draw_row(screen, 2, row, curses.A_DIM | curses.A_REVERSE, {"git-dirty": 256},
-                 workspace_marker="-")
+                 session_marker="-")
         self.assertEqual([call.args for call in screen.addstr.call_args_list], [
             (2, 0, "↑-2:repo", curses.A_DIM | curses.A_REVERSE),
             (2, 1, "-", curses.A_REVERSE),
@@ -81,7 +81,7 @@ class TreeRenderingTests(unittest.TestCase):
     def test_long_labels_end_with_ellipsis_on_every_row_type(self):
         git = GitStatus(("clean",), "feature")
         for row, expected in (
-            (SidebarRow("$1", None, "1:workspace-long", git_status=git), "  1:workspace-…"),
+            (SidebarRow("$1", None, "1:session-long", git_status=git), "  1:session-lo…"),
             (SidebarRow("$1", None, "├ ⎇ checkout-long", directory="/job/checkout-long",
                         git_status=git), "  ├ ⎇ checkout…"),
             (SidebarRow("$1", "@2", "├ ✦ 2:agent-long", "working"), "♥ ├ ✦ 2:agent-…"),
@@ -149,9 +149,9 @@ class TreeRenderingTests(unittest.TestCase):
                         (2, end[1], suffix, curses.A_DIM | curses.A_REVERSE | italic),
                     ])
 
-    def test_workspace_label_is_not_treated_as_a_branch(self):
+    def test_session_label_is_not_treated_as_a_branch(self):
         with patch("workmux.sidebar.draw_text") as draw:
-            draw_row(Mock(), 2, SidebarRow("$0", None, "└ workspace"), 0, {})
+            draw_row(Mock(), 2, SidebarRow("$0", None, "└ session"), 0, {})
         draw.assert_called_once()
 
 
@@ -160,18 +160,18 @@ class _StopLoop(Exception):
 
 
 class SidebarLoopTests(unittest.TestCase):
-    def run_loop(self, actions, mouse_events=(), active=True, tabs=(), checkouts=None, windows=None,
+    def run_loop(self, actions, mouse_events=(), active=True, windows=(), checkouts=None, checkout_windows=None,
                  step=1.0, previous_sessions=None, markers=None):
         """Advance a fake input clock; callable actions can resize or change tmux state."""
         tmux = Mock()
         tmux.repair_width.return_value = Pane("%0", "$0", "@0", True, active,
                                              36, 120, False, "/tmp")
         tmux.pane.side_effect = lambda _: tmux.repair_width.return_value
-        tmux.workspaces.return_value = [Workspace(f"${index}", f"repo-{index}", "", "/jobs")
+        tmux.sessions.return_value = [Session(f"${index}", f"repo-{index}", "/jobs")
                                         for index in range(20)]
         tmux.sidebar_snapshot.side_effect = lambda: SimpleNamespace(
-            workspaces=tmux.workspaces.return_value, activity=ActivitySnapshot(list(tabs), None, {}),
-            checkout_windows=windows or {}, checkouts=checkouts or {}, git_statuses={},
+            sessions=tmux.sessions.return_value, activity=ActivitySnapshot(list(windows), None, {}),
+            checkout_windows=checkout_windows or {}, checkouts=checkouts or {}, git_statuses={},
             previous_sessions=dict(previous_sessions or {}),
         )
         screen = Mock()
@@ -194,10 +194,10 @@ class SidebarLoopTests(unittest.TestCase):
 
         screen.getch.side_effect = getch
 
-        def draw(screen, y, row, attr, colors, *, workspace_marker, working_resting, branch_italic):
+        def draw(screen, y, row, attr, colors, *, session_marker, working_resting, branch_italic):
             drawn.append((row.key, attr))
-            if markers is not None and workspace_marker != ' ':
-                markers.append((len(frames), row.key, workspace_marker))
+            if markers is not None and session_marker != ' ':
+                markers.append((len(frames), row.key, session_marker))
 
         with ExitStack() as stack:
             stack.enter_context(patch("workmux.sidebar.curses.wrapper", side_effect=lambda loop: loop(screen)))
@@ -219,10 +219,10 @@ class SidebarLoopTests(unittest.TestCase):
             self.assertTrue(mousemask.call_args.args[0] & 128)
         return frames, tmux
 
-    def test_other_workspaces_and_children_are_dim_even_when_selected(self):
-        tabs = [Tab('$0', '@0', 0, 'local', 'working'),
-                Tab('$1', '@1', 1, 'remote', 'attention')]
-        frames, _ = self.run_loop([curses.KEY_DOWN], tabs=tabs,
+    def test_other_sessions_and_children_are_dim_even_when_selected(self):
+        windows = [Window('$0', '@0', 0, 'local', 'working'),
+                Window('$1', '@1', 1, 'remote', 'attention')]
+        frames, _ = self.run_loop([curses.KEY_DOWN], windows=windows,
                                   checkouts={'$1': ('/jobs/repo',)})
         for key, attribute in frames[-1]:
             self.assertEqual(bool(attribute & curses.A_DIM), key[0] != '$0')
@@ -234,16 +234,16 @@ class SidebarLoopTests(unittest.TestCase):
         self.assertTrue(selected & curses.A_REVERSE)
         self.assertTrue(selected & curses.A_DIM)
 
-    def test_workspace_markers_follow_history_without_changing_label_attributes(self):
+    def test_session_markers_follow_history_without_changing_label_attributes(self):
         previous_sessions = {'$0': '$1'}
-        tabs = [Tab('$1', '@1', 1, 'agent', 'attention', '%9')]
+        windows = [Window('$1', '@1', 1, 'agent', 'attention', '%9')]
         markers = []
 
         def change_history(screen, tmux):
             previous_sessions['$0'] = '$2'
             return -1
 
-        frames, _ = self.run_loop([change_history], active=False, tabs=tabs, markers=markers,
+        frames, _ = self.run_loop([change_history], active=False, windows=windows, markers=markers,
                                   checkouts={'$1': ('/jobs/repo',)}, previous_sessions=previous_sessions)
         self.assertEqual(markers, [(0, ('$0', None), '›'), (0, ('$1', None), '-'),
                                    (1, ('$0', None), '›'), (1, ('$2', None), '-')])
@@ -258,8 +258,8 @@ class SidebarLoopTests(unittest.TestCase):
                 frames, tmux = self.run_loop([curses.KEY_MOUSE, -1, -1],
                                              [(0, 2, 2, 0, 128)], active=active)
                 self.assertEqual([frame[0][0] for frame in frames], [("$0", None), ("$3", None)])
-                tmux.select_workspace.assert_not_called()
-                tmux.select_tab.assert_not_called()
+                tmux.select_session.assert_not_called()
+                tmux.select_window.assert_not_called()
                 tmux.toggle_sidebar.assert_not_called()
 
     def test_keyboard_resumes_following_unchanged_selection(self):
@@ -269,43 +269,43 @@ class SidebarLoopTests(unittest.TestCase):
                          [("$0", None), ("$3", None), ("$1", None), ("$0", None)])
         self.assertTrue(frames[2][0][1] & curses.A_REVERSE)
 
-    def test_click_after_scroll_targets_stable_workspace_id(self):
+    def test_click_after_scroll_targets_stable_session_id(self):
         _, tmux = self.run_loop([curses.KEY_MOUSE, curses.KEY_MOUSE],
                                 [(0, 2, 2, 0, 128), (0, 2, 2, 0, curses.BUTTON1_PRESSED)])
-        tmux.select_workspace.assert_called_once_with("$4", "%0")
+        tmux.select_session.assert_called_once_with("$4", "%0")
 
     def test_click_after_scroll_targets_stable_child_id(self):
-        tabs = [Tab("$0", f"@{index}", index, "build", "working") for index in range(6)]
+        windows = [Window("$0", f"@{index}", index, "build", "working") for index in range(6)]
         _, tmux = self.run_loop([curses.KEY_MOUSE, curses.KEY_MOUSE],
                                 [(0, 2, 2, 0, 128), (0, 2, 2, 0, curses.BUTTON1_PRESSED)],
-                                tabs=tabs)
-        tmux.select_tab.assert_called_once_with("$0", "@3", "%0")
+                                windows=windows)
+        tmux.select_window.assert_called_once_with("$0", "@3", "%0")
 
     def test_keyboard_checkout_selection_uses_path_and_parent_session(self):
         _, tmux = self.run_loop([curses.KEY_DOWN, curses.KEY_ENTER],
                                 checkouts={'$0': ('/jobs/repos/api',)})
         tmux.select_checkout.assert_called_once_with('$0', '/jobs/repos/api', '%0')
-        tmux.select_workspace.assert_not_called()
-        tmux.select_tab.assert_not_called()
+        tmux.select_session.assert_not_called()
+        tmux.select_window.assert_not_called()
 
     def test_click_checkout_and_sibling_agent_target_distinct_stable_identities(self):
         path = '/jobs/repos/api'
-        tabs = [Tab('$0', '@7', 1, 'agent', 'working', roots=(path,))]
+        windows = [Window('$0', '@7', 1, 'agent', 'working', roots=(path,))]
         _, tmux = self.run_loop([curses.KEY_MOUSE, curses.KEY_MOUSE],
                                 [(0, 2, 2, 0, curses.BUTTON1_PRESSED),
                                  (0, 2, 3, 0, curses.BUTTON1_PRESSED)],
-                                tabs=tabs, checkouts={'$0': (path,)})
+                                windows=windows, checkouts={'$0': (path,)})
         tmux.select_checkout.assert_called_once_with('$0', path, '%0')
-        tmux.select_tab.assert_called_once_with('$0', '@7', '%0')
+        tmux.select_window.assert_called_once_with('$0', '@7', '%0')
 
-    def test_idle_checkout_tab_focus_maps_back_to_checkout_row(self):
+    def test_idle_checkout_window_focus_maps_back_to_checkout_row(self):
         def change_focus(screen, tmux):
             tmux.repair_width.return_value = Pane('%0', '$0', '@7', True, False,
                                                  36, 120, False, '/jobs')
             return -1
         frames, _ = self.run_loop([change_focus], active=False,
                                   checkouts={'$0': ('/jobs/repos/api',)},
-                                  windows={('$0', '/jobs/repos/api'): '@7'})
+                                  checkout_windows={('$0', '/jobs/repos/api'): '@7'})
         self.assertEqual(frames[-1][1][0], ('$0', 'checkout:/jobs/repos/api'))
         self.assertTrue(frames[-1][1][1] & curses.A_BOLD)
 
@@ -338,11 +338,11 @@ class SidebarLoopTests(unittest.TestCase):
         step = 0.0625
         frames, _ = self.run_loop(keys, step=step)
         self.assertEqual(len(frames), 1)
-        visible = Tab('$0', '@0', 0, 'running', 'working')
-        frames, _ = self.run_loop(keys, tabs=[visible], step=step)
+        visible = Window('$0', '@0', 0, 'running', 'working')
+        frames, _ = self.run_loop(keys, windows=[visible], step=step)
         self.assertEqual(len(frames), 9)  # Initial draw plus four brightness changes per cycle.
-        offscreen = Tab('$19', '@19', 0, 'running', 'working')
-        frames, _ = self.run_loop(keys, tabs=[offscreen], step=step)
+        offscreen = Window('$19', '@19', 0, 'running', 'working')
+        frames, _ = self.run_loop(keys, windows=[offscreen], step=step)
         self.assertEqual(len(frames), 1)
 
     def test_resize_and_row_removal_clamp_without_selection_snapback(self):
@@ -351,7 +351,7 @@ class SidebarLoopTests(unittest.TestCase):
             return curses.KEY_RESIZE
 
         def remove(screen, tmux):
-            tmux.workspaces.return_value = tmux.workspaces.return_value[:4]
+            tmux.sessions.return_value = tmux.sessions.return_value[:4]
             return -1
 
         frames, _ = self.run_loop([curses.KEY_MOUSE, curses.KEY_MOUSE, resize, remove],
@@ -363,4 +363,4 @@ class SidebarLoopTests(unittest.TestCase):
         frames, tmux = self.run_loop([curses.KEY_MOUSE] * 3,
                                      [curses.error(), (0, -1, 2, 0, 128), (0, 2, 10, 0, 128)])
         self.assertTrue(all(frame[0][0] == ("$0", None) for frame in frames))
-        tmux.select_workspace.assert_not_called()
+        tmux.select_session.assert_not_called()

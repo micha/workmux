@@ -30,7 +30,7 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(UnsupportedBinding):
             command_options(self.parser.parse(wrapped))
 
-    def test_opaque_menus_and_templates_are_not_direct_workspace_actions(self):
+    def test_opaque_menus_and_templates_are_not_direct_session_actions(self):
         for body in (
             'display-menu "Split" v "split-window -h"',
             'if-shell -F "#{mouse_any_flag}" "display-menu Split v split-window" "send-keys -M"',
@@ -53,10 +53,10 @@ class BindingTests(unittest.TestCase):
         self.assertFalse(self.parser.equivalent(first, first.replace("horizontal", "vertical")))
 
     def test_native_arguments_are_not_lost(self):
-        binding = self.parser.parse('bind-key c new-window -d -n "my tab" -c "/tmp/my project" "sleep 999"')
+        binding = self.parser.parse('bind-key c new-window -d -n "my window" -c "/tmp/my project" "sleep 999"')
         flags, values, positional = command_options(binding)
         self.assertEqual(flags, {"d"})
-        self.assertEqual(binding.args[values["n"]], "my tab")
+        self.assertEqual(binding.args[values["n"]], "my window")
         self.assertEqual(binding.args[values["c"]], "/tmp/my project")
         self.assertEqual(positional, ["sleep 999"])
 

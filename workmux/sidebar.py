@@ -1,4 +1,4 @@
-"""Small, replicated workspace picker. tmux owns the actual terminals."""
+"""Small, replicated session picker. tmux owns the actual terminals."""
 
 import curses
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ import re
 import time
 from unicodedata import category, east_asian_width
 
-from .core import Tab, Tmux, WorkmuxError, Workspace
+from .core import Session, Tmux, Window, WorkmuxError
 from .git_status import GitStatus
 from .sidebar_state import SidebarState
 from .status import WindowIndicators
@@ -53,12 +53,12 @@ def _label(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text)
 
 
-def _tab_label(tab: Tab) -> str:
-    number = str(tab.index)
-    if tab.pane is not None and tab.pane_index is not None:
-        number += f".{tab.pane_index}"
-    icon = "✦ " if tab.state in AGENT_ROW_STATES else ""
-    return f"{icon}{number}:{_label(tab.title or tab.name)}"
+def _window_label(window: Window) -> str:
+    number = str(window.index)
+    if window.pane is not None and window.pane_index is not None:
+        number += f".{window.pane_index}"
+    icon = "✦ " if window.state in AGENT_ROW_STATES else ""
+    return f"{icon}{number}:{_label(window.title or window.name)}"
 
 
 def _git_indicator(states: tuple[str, ...]) -> tuple[str, str]:
@@ -67,35 +67,35 @@ def _git_indicator(states: tuple[str, ...]) -> tuple[str, str]:
     return symbol or ("~" if health != "clean" else ""), f"git-{health}"
 
 
-def sidebar_rows(workspaces: list[Workspace], tabs: list[Tab],
+def sidebar_rows(sessions: list[Session], windows: list[Window],
                  git_statuses: dict[str, GitStatus | None] | None = None,
                  checkouts: dict[str, tuple[str, ...]] | None = None,
                  checkout_windows: dict[tuple[str, str], str] | None = None) -> list[SidebarRow]:
-    """Stable-ID tree of workspaces, discovered checkouts, and active/alert tabs."""
+    """Stable-ID tree of sessions, discovered checkouts, and active/alert windows."""
     git_statuses, checkouts, checkout_windows = git_statuses or {}, checkouts or {}, checkout_windows or {}
     children = {}
-    for tab in tabs:
-        if tab.state in SIDEBAR_INDICATORS:
-            children.setdefault(tab.session, []).append(tab)
+    for window in windows:
+        if window.state in SIDEBAR_INDICATORS:
+            children.setdefault(window.session, []).append(window)
     rows = []
-    for position, workspace in enumerate(workspaces, 1):
-        rows.append(SidebarRow(workspace.id, None, f"{position}:{_label(workspace.name)}",
-                               git_status=git_statuses.get(workspace.id)))
-        directories = tuple(sorted(set(checkouts.get(workspace.id, ()))))
-        entries = [agent for tab in sorted(children.get(workspace.id, []), key=lambda tab: tab.index)
-                   for agent in tab.agents or (tab,)]
+    for position, session in enumerate(sessions, 1):
+        rows.append(SidebarRow(session.id, None, f"{position}:{_label(session.name)}",
+                               git_status=git_statuses.get(session.id)))
+        directories = tuple(sorted(set(checkouts.get(session.id, ()))))
+        entries = [agent for window in sorted(children.get(session.id, []), key=lambda window: window.index)
+                   for agent in window.agents or (window,)]
         total = len(directories) + len(entries)
         for index, directory in enumerate(directories):
             last = index == total - 1
             branch = "└" if last else "├"
             name = Path(directory).name
-            window = checkout_windows.get((workspace.id, directory))
-            rows.append(SidebarRow(workspace.id, window, f"{branch} ⎇ {_label(name)}",
+            window = checkout_windows.get((session.id, directory))
+            rows.append(SidebarRow(session.id, window, f"{branch} ⎇ {_label(name)}",
                                    git_status=git_statuses.get(directory), directory=directory))
-        for index, tab in enumerate(entries):
+        for index, window in enumerate(entries):
             branch = "└" if index == len(entries) - 1 else "├"
-            text = f"{branch} {_tab_label(tab)}"
-            rows.append(SidebarRow(workspace.id, tab.id, text, tab.state, pane=tab.pane))
+            text = f"{branch} {_window_label(window)}"
+            rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane))
     return rows
 
 
@@ -195,7 +195,7 @@ def _git_head_suffix(head: str, width: int, *, italic: bool) -> str:
 
 
 def draw_row(screen, position: int, row: SidebarRow, attribute: int,
-             colors: dict[str, int], *, workspace_marker: str = " ", working_resting: bool = False,
+             colors: dict[str, int], *, session_marker: str = " ", working_resting: bool = False,
              branch_italic: int = 0) -> None:
     """Draw labels, status, and navigation marks with their own attributes."""
     state = row.state or ""
@@ -203,7 +203,7 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
     color = state
     if not indicator and row.git_status:
         indicator, color = _git_indicator(row.git_status.states)
-    label = f"{indicator or ' '}{workspace_marker}{row.text}"
+    label = f"{indicator or ' '}{session_marker}{row.text}"
     drawn = draw_text(screen, position, label, attribute)
     if drawn == label and row.git_status and row.git_status.head:
         y, x = screen.getyx()  # curses measures the name's width, including wide and combining characters.
@@ -216,8 +216,8 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
                 except curses.error:
                     pass
     # Restyle surviving marks without overwriting the ellipsis in very narrow panes.
-    if workspace_marker != " " and drawn[1:2] == workspace_marker and attribute & curses.A_DIM:
-        draw_text(screen, position, workspace_marker, attribute & ~curses.A_DIM, x=1)
+    if session_marker != " " and drawn[1:2] == session_marker and attribute & curses.A_DIM:
+        draw_text(screen, position, session_marker, attribute & ~curses.A_DIM, x=1)
     if (row.window is not None or row.directory is not None) and drawn[2:3] in ("├", "└"):
         draw_text(screen, position, drawn[2], attribute | curses.A_DIM, x=2)
     if indicator and drawn[:1] == indicator:
@@ -275,7 +275,7 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                     if updated is not snapshot:
                         snapshot = updated
                         indicators.update(snapshot.activity)
-                        inputs = (snapshot.workspaces, snapshot.activity.tabs, snapshot.git_statuses,
+                        inputs = (snapshot.sessions, snapshot.activity.windows, snapshot.git_statuses,
                                   snapshot.checkouts, snapshot.checkout_windows)
                         if inputs != row_inputs:
                             row_inputs = inputs
@@ -336,17 +336,17 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
             if view != displayed:
                 screen.erase()
                 for position, row in enumerate(visible):
-                    workspace = row.window is None and row.directory is None
-                    current = row.session == pane.session and (workspace or row.window == pane.window)
+                    session_row = row.window is None and row.directory is None
+                    current = row.session == pane.session and (session_row or row.window == pane.window)
                     attribute = curses.A_REVERSE if row.key == highlight else 0
                     if row.session != pane.session:
                         attribute |= curses.A_DIM
                     elif current or row.state in ("attention", "alert"):
                         attribute |= curses.A_BOLD
                     marker = " "
-                    if workspace:
+                    if session_row:
                         marker = "›" if current else "-" if row.session == previous_session else " "
-                    draw_row(screen, position + 1, row, attribute, colors, workspace_marker=marker,
+                    draw_row(screen, position + 1, row, attribute, colors, session_marker=marker,
                              working_resting=working_resting, branch_italic=branch_italic)
                 draw_text(screen, height - 2, message or "Enter: select  q: back", curses.A_DIM)
                 screen.refresh()
@@ -387,13 +387,13 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                     if destination.directory is not None:
                         tmux.select_checkout(destination.session, destination.directory, pane_id)
                     elif destination.window is None:
-                        tmux.select_workspace(destination.session, pane_id)
+                        tmux.select_session(destination.session, pane_id)
                     else:
                         if destination.pane:
-                            tmux.select_tab(destination.session, destination.window, pane_id,
-                                            destination_pane=destination.pane)
+                            tmux.select_window(destination.session, destination.window, pane_id,
+                                               destination_pane=destination.pane)
                         else:
-                            tmux.select_tab(destination.session, destination.window, pane_id)
+                            tmux.select_window(destination.session, destination.window, pane_id)
                     message = ""
                     next_pane = 0.0
                 elif key in (27, ord("q")):

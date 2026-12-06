@@ -134,7 +134,7 @@ def command_options(binding: Binding) -> tuple[set[str], dict[str, int], list[st
         "previous-layout": ("", ""),
     }
     if binding.command not in supported:
-        raise UnsupportedBinding("not a workspace operation")
+        raise UnsupportedBinding("not a session operation")
     flags_allowed, values_allowed = supported[binding.command]
     flags = set()
     values = {}

@@ -15,10 +15,10 @@ FOCUS_HOOK_OPTION = "@workmux-sidebar-focus-hook"
 REMOVAL_FOCUS_HOOK_OPTION = "@workmux-sidebar-removal-focus-hook"
 _ACTIVE_SIDEBAR = (
     '#{&&:#{==:#{@workmux},1},'
-    '#{&&:#{==:#{@workspace-sidebar},1},#{&&:#{pane_active},#{>:#{window_panes},1}}}}'
+    '#{&&:#{==:#{@workmux-sidebar},1},#{&&:#{pane_active},#{>:#{window_panes},1}}}}'
 )
 FOCUS_HOOK = 'if-shell -F "' + _ACTIVE_SIDEBAR + '" { select-pane -l }'
-# A deliberate switch to the sidebar leaves the old pane in the tab. When
+# A deliberate switch to the sidebar leaves the old pane in the window. When
 # tmux picks the sidebar after removing the active pane, that old ID is gone.
 _PREVIOUS_PANE_REMOVED = '#{&&:#{hook_old_pane},#{==:#{m:*|#{hook_old_pane}|*,#{P:|#{pane_id}|}},0}}'
 REMOVAL_FOCUS_HOOK = (
@@ -34,9 +34,9 @@ def ensure_focus_hooks(tmux: Tmux, windows: list[str]) -> None:
     A local hook array overrides inherited hooks, so extend existing local arrays
     as well as the global default. Never create a local array merely to add ours.
     Native last-pane selection uses the hook's stable source context, avoiding
-    a delayed helper stealing focus after a click has selected another tab.
+    a delayed helper stealing focus after a click has selected another window.
     If tmux chose the sidebar after a pane was removed, there may be no last
-    pane; use the next pane in that case. Both are content (one sidebar per tab).
+    pane; use the next pane in that case. Both are content (one sidebar per window).
     """
     tmux.run("wait-for", "-L", "workmux-focus-hooks")
     added = []
@@ -120,7 +120,7 @@ class Integration:
                 if warnings is not None and not self.parser.opaque_outer_command(line) and any(
                     re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", line) for name in ALIASES
                 ):
-                    warnings.append("Unrecognized workspace-operation binding syntax; left unchanged")
+                    warnings.append("Unrecognized session-operation binding syntax; left unchanged")
                 continue  # Unknown unrelated tmux/plugin syntax is never rewritten.
         # Executable list-keys output omits notes. Query only candidates and our
         # wrappers individually, so multiline notes cannot be mistaken for other keys.
@@ -208,14 +208,11 @@ class Integration:
         windows = self.validate_windows(session)
         records, changes, warnings = self.binding_plan()
         # Mark only the chosen session; never change prefix, styling, mouse, or unrelated options.
-        label = self.tmux.run("show-options", "-qv", "-t", session, "@workspace-label")
-        label = label or self.tmux.run("display-message", "-p", "-t", session, "#{session_name}")
         active = self.tmux.pane(session + ":")
-        directory = self.tmux.run("show-options", "-qv", "-t", session, "@workspace-dir")
+        directory = self.tmux.run("show-options", "-qv", "-t", session, "@workmux-dir")
         content = self.tmux.content_or_none(active)
         directory = directory or (content.directory if content is not None else active.directory)
-        options = {"@workmux": "1", "@workmux-enabled": "1", "@workspace-label": label,
-                   "@workspace-dir": directory}
+        options = {"@workmux": "1", "@workmux-enabled": "1", "@workmux-dir": directory}
         previous = {}
         for option in options:
             present = self.tmux.run("show-options", "-q", "-t", session, option)
@@ -315,15 +312,15 @@ class Integration:
                 args[index] = self.tmux.run("display-message", "-p", "-t", context.id, "--", args[index])
         if binding.command == "new-window":
             if content is None and "c" not in values:
-                workspace = self.tmux.require_workspace(pane.session)
-                args = ["-c", workspace.directory or pane.directory, *args]
+                session = self.tmux.require_session(pane.session)
+                args = ["-c", session.directory or pane.directory, *args]
             created = self.tmux.run("new-window", "-t", pane.session + ":", "-P", "-F", "#{pane_id}", *args)
             self.tmux.add_sidebar(created)
             ensure_focus_hooks(self.tmux, [self.tmux.pane(created).window])
         elif binding.command == "split-window":
             created = self.tmux.run("split-window", "-t", content.id, "-P", "-F", "#{pane_id}", *args)
             if "d" not in flags:
-                self.tmux.run("set-option", "-w", "-t", pane.window, "@workspace-last-content", created)
+                self.tmux.run("set-option", "-w", "-t", pane.window, "@workmux-last-content", created)
         else:
             if "E" in flags:
                 self.tmux.balance(pane.id)
@@ -335,6 +332,6 @@ class Integration:
             elif positional:
                 preset = positional[0]
             else:
-                preset = self.tmux.run("show-options", "-wqv", "-t", pane.window, "@workspace-layout")
+                preset = self.tmux.run("show-options", "-wqv", "-t", pane.window, "@workmux-layout")
                 preset = preset or "even-horizontal"
             self.tmux.retile(pane.id, preset)

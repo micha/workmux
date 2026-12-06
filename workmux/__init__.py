@@ -1,1 +1,1 @@
-"""Workspace navigation for an isolated tmux server."""
+"""Session navigation and sidebar-aware tiling for tmux."""

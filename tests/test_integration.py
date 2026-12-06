@@ -83,14 +83,14 @@ class TmuxIntegrationTests(unittest.TestCase):
             os.close(fd)
         self.temporary.cleanup()
 
-    def workspace(self, name="project-a"):
-        session = self.tmux.new_workspace(name, self.temporary.name)
+    def session(self, name="project-a"):
+        session = self.tmux.new_session(name, self.temporary.name)
         content = self.tmux.pane(session + ":")
         sidebar = next(pane for pane in self.tmux.panes(content.window) if pane.sidebar)
         return session, content, sidebar
 
     @unittest.skipUnless(shutil.which("git"), "Git is optional")
-    def test_sidebar_git_status_tracks_workspace_directory(self):
+    def test_sidebar_git_status_tracks_session_directory(self):
         directory = Path(self.temporary.name) / "repo space; $literal"
         directory.mkdir()
         environment = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -100,7 +100,7 @@ class TmuxIntegrationTests(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
         git("init", "-b", "main")
-        session = self.tmux.new_workspace("git-project", str(directory))
+        session = self.tmux.new_session("git-project", str(directory))
         content = self.tmux.pane(session + ":")
         sidebar = next(pane for pane in self.tmux.panes(content.window) if pane.sidebar)
         self.attach(session)
@@ -110,9 +110,9 @@ class TmuxIntegrationTests(unittest.TestCase):
             label = f"{symbol}›1:git-project"
             return any(line in (f"{label} {branch}", f"{label} ({branch})") for line in output.splitlines())
 
-        eventually(lambda: shows(" ", "main"), "clean workspace row did not show its branch")
+        eventually(lambda: shows(" ", "main"), "clean session row did not show its branch")
         git("symbolic-ref", "HEAD", "refs/heads/fix/npe")
-        eventually(lambda: shows(" ", "fix/npe"), "workspace branch did not refresh")
+        eventually(lambda: shows(" ", "fix/npe"), "session branch did not refresh")
         (directory / "new file").write_text("untracked")
         eventually(lambda: shows("~", "fix/npe"), "untracked file did not add a Git gutter indicator")
         (directory / "new file").unlink()
@@ -122,7 +122,7 @@ class TmuxIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "Git is optional")
     def test_nested_checkout_depth_option_updates_live_and_inherits(self):
         root = Path(self.temporary.name)
-        workspace = root / 'workspace'
+        directory = root / 'session'
         source = root / 'source'
         environment = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
 
@@ -130,50 +130,50 @@ class TmuxIntegrationTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(directory), *args], env=environment, check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        for directory in (workspace, source):
-            directory.mkdir()
-            git(directory, 'init', '-b', 'main')
-            git(directory, 'config', 'user.name', 'Workmux Test')
-            git(directory, 'config', 'user.email', 'test@example.invalid')
-            git(directory, 'commit', '--allow-empty', '-m', 'initial')
-        linked = workspace / 'worktrees' / 'adzerk' / 'bifrost'
+        for checkout in (directory, source):
+            checkout.mkdir()
+            git(checkout, 'init', '-b', 'main')
+            git(checkout, 'config', 'user.name', 'Workmux Test')
+            git(checkout, 'config', 'user.email', 'test@example.invalid')
+            git(checkout, 'commit', '--allow-empty', '-m', 'initial')
+        linked = directory / 'worktrees' / 'adzerk' / 'bifrost'
         linked.parent.mkdir(parents=True)
         git(source, 'worktree', 'add', '-b', 'feature', str(linked))
-        session = self.tmux.new_workspace('nested', str(workspace))
+        session = self.tmux.new_session('nested', str(directory))
         self.tmux.run('set-option', '-g', '@workmux-checkout-max-depth', '2')
         content = self.tmux.pane(session + ':')
         sidebar = next(pane for pane in self.tmux.panes(content.window) if pane.sidebar)
         self.attach(session)
         capture = lambda: self.tmux.run('capture-pane', '-p', '-t', sidebar.id)
-        self.assertEqual(self.tmux.workspaces()[0].checkout_max_depth, 2)
+        self.assertEqual(self.tmux.sessions()[0].checkout_max_depth, 2)
         self.tmux.run('set-option', '-g', '@workmux-checkout-max-depth', '3')
         eventually(lambda: '⎇ bifrost' in capture(), timeout=10)
         self.tmux.run('set-option', '-t', session, '@workmux-checkout-max-depth', '0')
         eventually(lambda: '⎇ bifrost' not in capture())
-        self.assertEqual(self.tmux.workspaces()[0].checkout_max_depth, 0)
+        self.assertEqual(self.tmux.sessions()[0].checkout_max_depth, 0)
         self.tmux.run('set-option', '-u', '-t', session, '@workmux-checkout-max-depth')
         eventually(lambda: '⎇ bifrost' in capture(), timeout=10)
-        self.assertEqual(self.tmux.workspaces()[0].checkout_max_depth, 3)
+        self.assertEqual(self.tmux.sessions()[0].checkout_max_depth, 3)
         self.assertEqual({pane.id for pane in self.tmux.panes(content.window)},
                          {content.id, sidebar.id})
         agent = self.tmux.split(content.id, 'right')
         self.tmux.run('respawn-pane', '-k', '-t', content.id, 'sleep 60')
         self.tmux.run('respawn-pane', '-k', '-t', agent, 'sleep 60')
-        self.tmux.run('select-pane', '-t', content.id, '-T', 'workspace-agent')
+        self.tmux.run('select-pane', '-t', content.id, '-T', 'session-agent')
         self.tmux.run('select-pane', '-t', agent, '-T', 'worktree-agent')
-        self.tmux.report_agent_state(content.id, 'working', os.getpid(), str(workspace))
+        self.tmux.report_agent_state(content.id, 'working', os.getpid(), str(directory))
         self.tmux.report_agent_state(agent, 'working', os.getpid(), str(linked))
         eventually(lambda: '♥ └ ✦' in capture()
-                   and 'worktree-agent' in capture() and 'workspace-agent' in capture())
-        rows = sidebar_rows(self.tmux.workspaces(), self.tmux.attention_tabs(),
+                   and 'worktree-agent' in capture() and 'session-agent' in capture())
+        rows = sidebar_rows(self.tmux.sessions(), self.tmux.attention_windows(),
                             checkouts={session: (str(linked),)})
         self.assertTrue(next(row for row in rows if row.pane == agent).text.startswith('└'))
         self.assertTrue(next(row for row in rows if row.pane == content.id).text.startswith('├'))
-        self.tmux.report_agent_state(agent, 'working', os.getpid(), str(workspace))
+        self.tmux.report_agent_state(agent, 'working', os.getpid(), str(directory))
         eventually(lambda: '│  └' not in capture() and 'worktree-agent' in capture())
 
     @unittest.skipUnless(shutil.which("git"), "Git is optional")
-    def test_container_worktrees_lazy_tabs_flat_agents_and_safe_removal(self):
+    def test_container_worktrees_lazy_windows_flat_agents_and_safe_removal(self):
         root = Path(self.temporary.name)
         source = root / 'source'
         job = root / 'job'
@@ -193,7 +193,7 @@ class TmuxIntegrationTests(unittest.TestCase):
         git('commit', '--allow-empty', '-m', 'initial')
         git('worktree', 'add', '-b', 'feature', str(linked))
         (linked / 'untracked').write_text('changes')
-        session = self.tmux.new_workspace('job', str(job))
+        session = self.tmux.new_session('job', str(job))
         original = self.tmux.pane(session + ':')
         sidebar = next(pane for pane in self.tmux.panes(original.window) if pane.sidebar)
         self.attach(session)
@@ -213,18 +213,18 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.tmux.run('send-keys', '-t', sidebar.id, 'Down', 'Enter')
         try:
             content = eventually(lambda: (pane if (pane := self.tmux.pane(session + ':')).directory == str(linked)
-                                         and not pane.sidebar else None), 'checkout tab was not opened')
+                                         and not pane.sidebar else None), 'checkout window was not opened')
         except AssertionError:
-            self.fail(f'Checkout tab was not opened:\n{capture()}\n{self.tmux.pane(session + ":")}')
-        self.assertEqual(self.tmux.checkout_tabs()[(session, str(linked))], content.window)
-        self.assertEqual(len(self.tmux.workspaces()), 1)
+            self.fail(f'Checkout window was not opened:\n{capture()}\n{self.tmux.pane(session + ":")}')
+        self.assertEqual(self.tmux.checkout_windows()[(session, str(linked))], content.window)
+        self.assertEqual(len(self.tmux.sessions()), 1)
         self.tmux.run('rename-window', '-t', content.window, 'renamed')
         self.tmux.select_checkout(session, str(linked), original.id)
         self.assertEqual(self.tmux.pane(session + ':').window, content.window)
         self.assertEqual(len(self.tmux.run('list-windows', '-t', session).splitlines()), 2)
         self.tmux.report_agent_state(content.id, 'working', os.getpid(), str(linked))
-        self.tmux.select_tab(session, original.window, content.id)
-        eventually(lambda: '♥ └ ✦' in capture(), 'agent tab was not a direct workspace child')
+        self.tmux.select_window(session, original.window, content.id)
+        eventually(lambda: '♥ └ ✦' in capture(), 'agent window was not a direct session child')
         git('worktree', 'remove', '--force', str(linked))
         eventually(lambda: "⎇ api ' $;" not in capture(), 'removed checkout remained listed', timeout=12)
         self.assertEqual(self.tmux.pane(content.id).window, content.window)
@@ -234,8 +234,8 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.tmux.run('list-windows', '-t', session).splitlines()), 2)
 
     @unittest.skipUnless(shutil.which("git"), "Git is optional")
-    def test_checkout_selection_rechecks_containment_and_native_tab_lifecycle(self):
-        session, original, _ = self.workspace()
+    def test_checkout_selection_rechecks_containment_and_native_window_lifecycle(self):
+        session, original, _ = self.session()
         directory = Path(self.temporary.name) / 'repo'
         directory.mkdir()
         subprocess.run(['git', 'init', '-b', 'main', str(directory)], check=True,
@@ -254,19 +254,19 @@ class TmuxIntegrationTests(unittest.TestCase):
         plain.mkdir()
         with self.assertRaisesRegex(WorkmuxError, 'beneath'):
             self.tmux.select_checkout(session, str(plain), original.id)
-        other = self.tmux.new_workspace('other', str(plain))
+        other = self.tmux.new_session('other', str(plain))
         self.tmux.select_checkout(session, str(directory), original.id)
-        self.assertEqual(len(self.tmux.workspaces()), 2)
+        self.assertEqual(len(self.tmux.sessions()), 2)
         self.assertEqual(self.tmux.pane(session + ':').directory, str(directory))
 
     def test_reload_all_sidebars_preserves_panes_content_geometry_focus_and_zoom(self):
         self.socket = str(Path(self.temporary.name) / "reload ' $TOKEN ; socket")
         self.tmux = Tmux(socket=self.socket)
-        first, content, sidebar = self.workspace('first')
-        extra = self.tmux.new_tab(content.id, 'extra')
-        second, other, other_sidebar = self.workspace('second')
+        first, content, sidebar = self.session('first')
+        extra = self.tmux.new_window(content.id, 'extra')
+        second, other, other_sidebar = self.session('second')
         plain = self.tmux.run('new-session', '-d', '-s', 'plain', '-P', '-F', '#{pane_id}')
-        self.tmux.run('set-option', '-p', '-t', plain, '@workspace-sidebar', '1')
+        self.tmux.run('set-option', '-p', '-t', plain, '@workmux-sidebar', '1')
         self.attach(first)
         self.tmux.run('select-window', '-t', content.window)
         self.tmux.run('select-pane', '-t', content.id)
@@ -278,7 +278,7 @@ class TmuxIntegrationTests(unittest.TestCase):
         eventually(lambda: self.tmux.run('display-message', '-p', '-t', other_sidebar.id, '#{pane_dead}') == '1')
         self.tmux.run('select-pane', '-t', other_sidebar.id)
         self.tmux.run('resize-pane', '-Z', '-t', content.id)
-        snapshot_format = '#{pane_id}\t#{pane_pid}\t#{pane_active}\t#{window_id}\t#{@workspace-sidebar}'
+        snapshot_format = '#{pane_id}\t#{pane_pid}\t#{pane_active}\t#{window_id}\t#{@workmux-sidebar}'
 
         def snapshot():
             return {fields[0]: fields[1:] for line in self.tmux.run('list-panes', '-a', '-F', snapshot_format).splitlines()
@@ -308,14 +308,14 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', other.window, 'remain-on-exit'), 'on')
 
     def test_sidebar_reload_rechecks_ownership_after_snapshot(self):
-        _, _, sidebar = self.workspace()
+        _, _, sidebar = self.session()
         old_pid = self.tmux.run('display-message', '-p', '-t', sidebar.id, '#{pane_pid}')
         real_run = self.tmux.run
 
         def changed_ownership(*args, **kwargs):
             result = real_run(*args, **kwargs)
             if args[0] == 'list-panes' and '#{@workmux}' in args[3]:
-                real_run('set-option', '-pu', '-t', sidebar.id, '@workspace-sidebar')
+                real_run('set-option', '-pu', '-t', sidebar.id, '@workmux-sidebar')
             return result
 
         with patch.object(self.tmux, 'run', side_effect=changed_ownership):
@@ -323,7 +323,7 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', sidebar.id, '#{pane_pid}'), old_pid)
 
     def test_sidebar_reload_cli_without_an_attached_client(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         old_content_pid = self.tmux.run('display-message', '-p', '-t', content.id, '#{pane_pid}')
         old_sidebar_pid = self.tmux.run('display-message', '-p', '-t', sidebar.id, '#{pane_pid}')
         with patch('sys.stdout') as stdout:
@@ -349,10 +349,10 @@ IFS= read -r input
         executable.chmod(0o755)
         return executable
 
-    def test_team_inserts_after_calling_tab_and_closes_when_last_pi_exits(self):
-        session, caller, _ = self.workspace()
+    def test_team_inserts_after_calling_window_and_closes_when_last_pi_exits(self):
+        session, caller, _ = self.session()
         self.tmux.split(caller.id, "down")
-        next_window = self.tmux.pane(self.tmux.new_tab(caller.id, "next")).window
+        next_window = self.tmux.pane(self.tmux.new_window(caller.id, "next")).window
         self.tmux.run("select-window", "-t", caller.window, ";", "select-pane", "-t", caller.id)
         executable = self.fake_team_pi(register_lead=True)
         root = Path(self.temporary.name)
@@ -556,7 +556,7 @@ IFS= read -r input
                 return self.tmux.pane(json.loads(metadata)['panes'][0])
 
     def test_plain_team_discovers_registered_pi_children_without_waiting_for_teammates(self):
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         root = Path(self.temporary.name)
         executable = self.registering_team_pi()
         name = 'Inspect all Pi argv'
@@ -646,7 +646,7 @@ IFS= read -r input
                 self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, option), '')
 
     def test_team_new_wait_returns_registered_lead_child_not_an_unrelated_pid(self):
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         root = Path(self.temporary.name)
         executable = self.registering_team_pi()
         pi_args = ['--name', 'initial design', '', ';', '"\'\\\n$literal #{session_name} é']
@@ -689,8 +689,8 @@ IFS= read -r input
                 create.kill()
             create.communicate()
 
-    def test_team_new_wait_timeout_returns_handle_with_null_pid_and_leaves_tab(self):
-        session, caller, _ = self.workspace()
+    def test_team_new_wait_timeout_returns_handle_with_null_pid_and_leaves_window(self):
+        session, caller, _ = self.session()
         executable = self.fake_team_pi()
         server = self.tmux.run('display-message', '-p', '-t', caller.id, '#{pid}')
         context = {'TMUX': f'{self.socket},{server},{session[1:]}', 'TMUX_PANE': caller.id}
@@ -708,7 +708,7 @@ IFS= read -r input
         self.assertEqual(team_status(self.tmux, master.id).splitlines()[0], f'lead\t{master.id}')
 
     def test_team_new_wait_lead_exit_returns_handle_with_null_pid_and_leaves_teammates(self):
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         executable = self.fake_team_pi()
         executable.write_text('''#!/bin/sh
 if [ "$WORKMUX_TEAM_ROLE" = lead ]; then
@@ -738,7 +738,7 @@ IFS= read -r input
             create.communicate()
 
     def test_team_refresh_updates_legacy_labels_and_clear_removes_either_version(self):
-        _, lead, _ = self.workspace()
+        _, lead, _ = self.session()
         first = self.tmux.split(lead.id, "right")
         second = self.tmux.split(first, "right")
         panes = [lead.id, first, second]
@@ -766,9 +766,9 @@ IFS= read -r input
                 self.assertEqual(self.tmux.run("display-message", "-p", "-t", first, pane_format), ":")
 
     def test_team_preflight_rejects_missing_pi_and_unmanaged_session(self):
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         _, native = self.native_session()
-        with self.assertRaisesRegex(WorkmuxError, "not a workmux workspace"):
+        with self.assertRaisesRegex(WorkmuxError, "not managed by workmux"):
             new_team(self.tmux, native, 'Unmanaged task')
         with patch("workmux.teams.shutil.which", return_value=None):
             with self.assertRaisesRegex(WorkmuxError, "pi was not found"):
@@ -778,7 +778,7 @@ IFS= read -r input
     def test_team_rolls_back_on_launch_failure_without_touching_caller(self):
         from workmux import teams
 
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         executable = self.fake_team_pi()
         self.tmux.run("resize-pane", "-Z", "-t", caller.id)
         fmt = "#{window_layout} #{window_visible_layout} #{window_zoomed_flag} #{pane_id} #{pane_pid}"
@@ -806,7 +806,7 @@ IFS= read -r input
     def test_team_rollback_preserves_foreign_content(self):
         from workmux import teams
 
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         executable = self.fake_team_pi()
         start = teams._checked
         foreign = None
@@ -898,7 +898,7 @@ raise SystemExit(subprocess.call([sys.executable, {str(pi)!r}, *sys.argv[1:]]))
         config.write_text(definition('lead', master_script) + ''.join(
             definition(name, worker_script) for name in profiles
         ))
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         fmt = '#{pane_id} #{pane_pid} #{window_layout}'
         before = self.tmux.run('list-panes', '-t', caller.window, '-F', fmt)
         team_name = 'Managed task'
@@ -931,7 +931,7 @@ raise SystemExit(subprocess.call([sys.executable, {str(pi)!r}, *sys.argv[1:]]))
 
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'), 'managed teams require Linux pidfds')
     def test_project_profiles_start_with_reserved_workers_and_switch_in_place(self):
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         cwd = Path(self.temporary.name) / "project with $ ; ' #{session_id}"
         config = cwd / '.workmux' / 'config.toml'
         config.parent.mkdir(parents=True)
@@ -1097,7 +1097,7 @@ signal.pause()
     def test_managed_setup_failure_removes_reserved_panes_and_leaves_caller_intact(self):
         from workmux import teams
 
-        session, caller, _ = self.workspace()
+        session, caller, _ = self.session()
         root = Path(self.temporary.name)
         config = root / '.workmux' / 'config.toml'
         config.parent.mkdir()
@@ -1120,7 +1120,7 @@ signal.pause()
         self.assertEqual(self.tmux.run('list-panes', '-t', caller.window, '-F', fmt), before)
         self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
 
-    def test_managed_worker_exit_keeps_slot_and_closing_tab_ends_team(self):
+    def test_managed_worker_exit_keeps_slot_and_closing_window_ends_team(self):
         master, _, workers, _ = self.managed_team()
         pair = json.loads(team_status(self.tmux, master.id, as_json=True))
         leader = int(self.tmux.run('display-message', '-p', '-t', workers[1], '#{pane_pid}'))
@@ -1397,14 +1397,14 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         return self.tmux.pane(pane).session, pane
 
     @unittest.skipUnless(shutil.which("workmux") and find_spec("readline"), "workmux with readline is required")
-    def test_workspace_popup_completes_directories_and_switches_its_client(self):
-        self.check_workspace_popup(reuse=False)
+    def test_session_popup_completes_directories_and_switches_its_client(self):
+        self.check_session_popup(reuse=False)
 
     @unittest.skipUnless(shutil.which("workmux") and find_spec("readline"), "workmux with readline is required")
-    def test_workspace_popup_switches_to_existing_workspace_without_resetting_it(self):
-        self.check_workspace_popup(reuse=True)
+    def test_session_popup_switches_to_existing_session_without_resetting_it(self):
+        self.check_session_popup(reuse=True)
 
-    def check_workspace_popup(self, *, reuse):
+    def check_session_popup(self, *, reuse):
         cwd = Path(self.temporary.name) / 'pane with spaces; $literal'
         cwd.mkdir()
         project = cwd / 'Project With Spaces'
@@ -1414,16 +1414,15 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             native = self.tmux.run('new-session', '-d', '-s', 'native', '-c', str(cwd),
                                    '-P', '-F', '#{session_id}', 'sleep 60')
         self.tmux.run('source-file', '-', input=(
-            'set -s command-alias[100] \'wn=display-popup -EE -T "New workspace" '
-            '-d "#{pane_current_path}" workmux workspace new --interactive\'\n'
+            'set -s command-alias[100] \'wn=display-popup -EE -T "New session" '
+            '-d "#{pane_current_path}" workmux session new --interactive\'\n'
         ))
         self.tmux.run('set-option', '-g', 'prefix', 'C-b')
         self.tmux.run('bind-key', ':', 'command-prompt', '-p', 'Test command:')
         existing = None
         if reuse:
-            existing = self.tmux.new_workspace(project.name, str(project))
-            active = self.tmux.new_tab(self.tmux.pane(existing + ':').id, 'keep this tab')
-            self.tmux.run('rename-session', '-t', existing, 'renamed')
+            existing = self.tmux.new_session(project.name, str(project))
+            active = self.tmux.new_window(self.tmux.pane(existing + ':').id, 'keep this window')
         output = bytearray()
         master, _, client = self.attach(native, output)
         other_session, _ = self.native_session('other', 'sleep 60')
@@ -1436,14 +1435,14 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         if reuse:
             eventually(lambda: b'Name: Project With Spaces' in output, 'prefilled name prompt did not appear')
             os.write(master, b'\r')
-        workspace = eventually(lambda: next((w for w in self.tmux.workspaces() if w.label == project.name), None))
-        self.assertEqual(workspace.directory, str(project))
-        eventually(lambda: self.client_session(client) == workspace.id, 'popup client did not switch workspaces')
+        session = eventually(lambda: next((s for s in self.tmux.sessions() if s.name == project.name), None))
+        self.assertEqual(session.directory, str(project))
+        eventually(lambda: self.client_session(client) == session.id, 'popup client did not switch sessions')
         self.assertEqual(self.client_session(other_client), other_session)
         if existing is not None:
-            self.assertEqual(workspace.id, existing)
+            self.assertEqual(session.id, existing)
             self.assertEqual(self.tmux.pane(existing + ':').id, active)
-            self.assertEqual(self.tmux.workspaces(), [workspace])
+            self.assertEqual(self.tmux.sessions(), [session])
         else:
             self.assertNotIn(b'Name: ', output)
 
@@ -1457,27 +1456,27 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             self.assertEqual(self.client_session(client), session)
         self.assertNotEqual(first_process.pid, second_process.pid)
 
-    def test_last_shell_exit_closes_enabled_workspace_and_attached_client(self):
+    def test_last_shell_exit_closes_enabled_session_and_attached_client(self):
         session, pane = self.native_session()
         other, _ = self.native_session("other")
         self.tmux.enable(pane)
         _, client, _ = self.attach(session)
         self.tmux.run("send-keys", "-t", pane, "exit", "Enter")
-        eventually(lambda: not self.tmux.workspaces())
+        eventually(lambda: not self.tmux.sessions())
         client.wait(timeout=3)
         self.assertEqual(self.tmux.run("list-sessions", "-F", "#{session_id}"), other)
 
-    def test_last_shell_exit_closes_detached_workspace(self):
-        _, content, _ = self.workspace()
+    def test_last_shell_exit_closes_detached_session(self):
+        _, content, _ = self.session()
         # Keep the server alive so discovery cannot race its final-session shutdown.
         other, _ = self.native_session("other")
         self.tmux.run("send-keys", "-t", content.id, "exit", "Enter")
-        eventually(lambda: not self.tmux.workspaces())
+        eventually(lambda: not self.tmux.sessions())
         self.assertEqual(self.tmux.run("list-sessions", "-F", "#{session_id}"), other)
 
-    def test_last_content_exit_closes_only_its_tab(self):
-        session, content, _ = self.workspace()
-        other = self.tmux.new_tab(content.id, "other")
+    def test_last_content_exit_closes_only_its_window(self):
+        session, content, _ = self.session()
+        other = self.tmux.new_window(content.id, "other")
         other_window = self.tmux.pane(other).window
         self.tmux.run("select-window", "-t", content.window)
         self.tmux.run("send-keys", "-t", content.id, "exit", "Enter")
@@ -1487,12 +1486,12 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(sum(item.sidebar for item in self.tmux.panes(other_window)), 1)
 
     def test_last_content_exit_honors_renumber_windows(self):
-        session, content, _ = self.workspace()
+        session, content, _ = self.session()
         self.tmux.run("set-option", "-t", session, "base-index", "1", ";",
                       "set-option", "-t", session, "renumber-windows", "on", ";",
                       "move-window", "-r", "-t", session + ":")
-        closing = self.tmux.new_tab(content.id, "closing")
-        kept = self.tmux.new_tab(closing, "kept")
+        closing = self.tmux.new_window(content.id, "closing")
+        kept = self.tmux.new_window(closing, "kept")
         kept_window = self.tmux.pane(kept).window
         target = session + ":" + kept_window
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", target, "#{window_index}"), "3")
@@ -1502,9 +1501,9 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                    == f"{content.window}\n{kept_window}")
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", target, "#{window_index}"), "2")
 
-    def test_last_content_exit_closes_shared_tab_in_all_sessions(self):
-        session, content, _ = self.workspace()
-        closing = self.tmux.new_tab(content.id, "closing")
+    def test_last_content_exit_closes_shared_window_in_all_sessions(self):
+        session, content, _ = self.session()
+        closing = self.tmux.new_window(content.id, "closing")
         shared = self.tmux.pane(closing).window
         other, other_pane = self.native_session("other")
         other_window = self.tmux.pane(other_pane).window
@@ -1516,25 +1515,25 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.run("list-windows", "-t", other, "-F", "#{window_id}"), other_window)
         self.assertEqual(self.tmux.pane(other_pane).session, other)
 
-    def test_background_tab_closes_without_changing_current_tab(self):
-        session, content, _ = self.workspace()
-        current = self.tmux.new_tab(content.id, "current")
+    def test_background_window_closes_without_changing_current_window(self):
+        session, content, _ = self.session()
+        current = self.tmux.new_window(content.id, "current")
         current_window = self.tmux.pane(current).window
         self.tmux.run("kill-pane", "-t", content.id)
         eventually(lambda: self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}") == current_window)
         self.assertEqual(self.tmux.pane(session + ":").id, current)
         self.assertEqual(len(self.tmux.panes(current_window)), 2)
 
-    def test_killing_final_content_pane_removes_only_its_workspace(self):
-        first, content, _ = self.workspace("first")
-        second, other, _ = self.workspace("second")
+    def test_killing_final_content_pane_removes_only_its_session(self):
+        first, content, _ = self.session("first")
+        second, other, _ = self.session("second")
         self.tmux.run("kill-pane", "-t", content.id)
-        eventually(lambda: [workspace.id for workspace in self.tmux.workspaces()] == [second])
+        eventually(lambda: [session.id for session in self.tmux.sessions()] == [second])
         self.assertEqual(self.tmux.pane(other.id).session, second)
         self.assertNotIn(first, self.tmux.run("list-sessions", "-F", "#{session_id}").splitlines())
 
-    def test_only_final_content_pane_closes_tab(self):
-        session, content, sidebar = self.workspace()
+    def test_only_final_content_pane_closes_window(self):
+        session, content, sidebar = self.session()
         other = self.tmux.split(content.id, "right")
         self.tmux.run("kill-pane", "-t", content.id)
         eventually(lambda: len(self.tmux.panes(content.window)) == 2)
@@ -1544,32 +1543,32 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(sidebar.id).sidebar)
         native, _ = self.native_session("other")
         self.tmux.run("kill-pane", "-t", other)
-        eventually(lambda: not self.tmux.workspaces())
+        eventually(lambda: not self.tmux.sessions())
         self.assertEqual(self.tmux.run("list-sessions", "-F", "#{session_id}"), native)
 
-    def test_closing_final_tab_preserves_other_workspaces(self):
-        _, content, _ = self.workspace("first")
-        second, other, _ = self.workspace("second")
+    def test_closing_final_window_preserves_other_sessions(self):
+        _, content, _ = self.session("first")
+        second, other, _ = self.session("second")
         self.tmux.run("kill-window", "-t", content.window)
-        eventually(lambda: [workspace.id for workspace in self.tmux.workspaces()] == [second])
+        eventually(lambda: [session.id for session in self.tmux.sessions()] == [second])
         self.assertEqual(self.tmux.pane(other.id).session, second)
 
-    def test_workspace_end_honors_detach_on_destroy_and_preserves_native_session(self):
+    def test_session_end_honors_detach_on_destroy_and_preserves_native_session(self):
         session, pane = self.native_session("managed")
         other, other_pane = self.native_session("other")
         self.tmux.run("set-option", "-g", "detach-on-destroy", "off")
         self.tmux.enable(pane)
         _, client, client_name = self.attach(session)
         self.tmux.run("send-keys", "-t", pane, "exit", "Enter")
-        eventually(lambda: not self.tmux.workspaces())
+        eventually(lambda: not self.tmux.sessions())
         eventually(lambda: self.client_session(client_name) == other)
         self.assertIsNone(client.poll())
         self.assertEqual(self.tmux.run("show-options", "-gv", "detach-on-destroy"), "off")
         self.assertEqual(self.tmux.pane(other_pane).session, other)
         self.assertEqual(len(self.tmux.panes(self.tmux.pane(other_pane).window)), 1)
 
-    def test_remain_on_exit_retains_dead_content_pane_and_workspace(self):
-        session, content, sidebar = self.workspace()
+    def test_remain_on_exit_retains_dead_content_pane_and_session(self):
+        session, content, sidebar = self.session()
         self.tmux.run("set-option", "-w", "-t", content.window, "remain-on-exit", "on")
         self.tmux.run("send-keys", "-t", content.id, "exit", "Enter")
         eventually(lambda: self.tmux.run("display-message", "-p", "-t", content.id, "#{pane_dead}") == "1")
@@ -1583,18 +1582,18 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.close_empty_window(self.tmux.pane(pane))
         self.assertEqual(self.tmux.pane(pane).session, session)
         # Neither ownership marker alone is enough to authorize destruction.
-        self.tmux.run("set-option", "-p", "-t", pane, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-sidebar", "1")
         self.tmux.close_empty_window(self.tmux.pane(pane))
         self.assertEqual(self.tmux.pane(pane).session, session)
-        self.tmux.run("set-option", "-pu", "-t", pane, "@workspace-sidebar")
+        self.tmux.run("set-option", "-pu", "-t", pane, "@workmux-sidebar")
         self.tmux.run("set-option", "-t", session, "@workmux", "1")
         self.tmux.close_empty_window(self.tmux.pane(pane))
         self.assertEqual(self.tmux.pane(pane).session, session)
 
-    def test_new_tab_from_focused_sidebar_preserves_live_content(self):
-        session, content, sidebar = self.workspace()
+    def test_new_window_from_focused_sidebar_preserves_live_content(self):
+        session, content, sidebar = self.session()
         self.tmux.toggle_sidebar(content.id)
-        self.tmux.new_tab(sidebar.id, "next")
+        self.tmux.new_window(sidebar.id, "next")
         self.assertEqual(len(self.tmux.panes(content.window)), 2)
         self.assertFalse(self.tmux.pane(content.id).sidebar)
         self.assertEqual(len(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}").splitlines()), 2)
@@ -1602,10 +1601,10 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
     def test_reenable_recovers_missing_directory_metadata(self):
         session, pane = self.native_session()
         self.tmux.enable(pane)
-        self.tmux.run("set-option", "-u", "-t", session, "@workspace-dir")
+        self.tmux.run("set-option", "-u", "-t", session, "@workmux-dir")
         result = self.tmux.enable(pane)
         self.assertEqual(result.sidebars_added, 0)
-        self.assertEqual(self.tmux.run("show-options", "-qv", "-t", session, "@workspace-dir"),
+        self.assertEqual(self.tmux.run("show-options", "-qv", "-t", session, "@workmux-dir"),
                          self.tmux.pane(pane).directory)
 
     def test_stock_bindings_enable_without_warnings_and_keep_menus_unchanged(self):
@@ -1633,11 +1632,11 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(pane).active)
 
     def test_balancing_nested_content_preserves_topology_and_other_groups(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         bottom = self.tmux.split(right, "down")
         self.tmux.run("resize-pane", "-t", right, "-y", "10")
-        self.tmux.run("set-option", "-w", "-t", content.window, "@workspace-layout", "main-vertical")
+        self.tmux.run("set-option", "-w", "-t", content.window, "@workmux-layout", "main-vertical")
         before_left = self.tmux.run("display-message", "-p", "-t", content.id,
                                     "#{pane_left} #{pane_top} #{pane_width} #{pane_height}")
         self.tmux.balance(right)
@@ -1646,7 +1645,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", content.id,
                                       "#{pane_left} #{pane_top} #{pane_width} #{pane_height}"), before_left)
         self.assertTrue(self.tmux.pane(bottom).active)
-        self.assertEqual(self.tmux.run("show-options", "-wqv", "-t", content.window, "@workspace-layout"),
+        self.assertEqual(self.tmux.run("show-options", "-wqv", "-t", content.window, "@workmux-layout"),
                          "main-vertical")
         first = self.tmux.run("display-message", "-p", "-t", content.window, "#{window_layout}")
         self.tmux.balance(right)
@@ -1654,7 +1653,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id, right, bottom])
 
     def test_balance_from_sidebar_uses_content_and_preserves_sidebar_focus(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         self.tmux.split(content.id, "right")
         self.tmux.run("resize-pane", "-t", content.id, "-x", "20")
         self.tmux.toggle_sidebar(content.id)
@@ -1666,7 +1665,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.pane(content.id).width, 41)
 
     def test_balancing_single_content_pane_does_not_spread_sidebar_and_content(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         self.tmux.balance(content.id)
         self.tmux.balance(content.id)
         self.assertEqual(self.tmux.pane(sidebar.id).width, 36)
@@ -1687,7 +1686,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             self.assertEqual(sidebar.width, 36)
 
     def test_unsupported_scrollbar_balancing_does_not_modify_layout(self):
-        _, content, _ = self.workspace()
+        _, content, _ = self.session()
         self.tmux.split(content.id, "right")
         try:
             self.tmux.run("set-option", "-w", "-t", content.window, "pane-scrollbars", "on")
@@ -1730,7 +1729,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         window = self.tmux.pane(pane).window
         sidebar = self.tmux.run("split-window", "-d", "-h", "-t", pane,
                                 "-P", "-F", "#{pane_id}", "sleep 600")
-        self.tmux.run("set-option", "-p", "-t", sidebar, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", sidebar, "@workmux-sidebar", "1")
         self.tmux.run("set-hook", "-p", "-t", pane, "pane-focus-in[1]", "display-message content-hook")
         content_hooks = self.tmux.run("show-hooks", "-p", "-t", pane, "pane-focus-in")
         scopes = [("-gw",), ("-w", "-t", window), ("-p", "-t", sidebar)]
@@ -1748,7 +1747,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             self.assertEqual(current.count("select-pane -l"), 1)
             snapshots.append(current)
         self.tmux.enable(pane)
-        self.tmux.new_workspace("another", self.temporary.name)
+        self.tmux.new_session("another", self.temporary.name)
         for scope, snapshot in zip(scopes, snapshots):
             self.assertEqual(self.tmux.run("show-hooks", *scope, "pane-focus-in"), snapshot)
         self.assertEqual(self.tmux.run("show-options", "-sv", "focus-events"), "on")
@@ -1759,7 +1758,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.tmux.run("show-options", "-sqv", "@user-focus-2") == "preserved")
 
     def test_focus_hooks_extend_new_local_arrays_on_reenable(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         self.tmux.run("set-hook", "-w", "-t", content.window, "pane-focus-in[7]",
                       "set-option -s @local-window-hook ran")
         self.tmux.run("set-hook", "-p", "-t", sidebar.id, "pane-focus-in[9]",
@@ -1854,7 +1853,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         os.write(master, b'\x01"')
         eventually(lambda: len(self.tmux.panes(window)) == 4)
         os.write(master, b"\x01\x1b5")
-        eventually(lambda: self.tmux.run("show-options", "-wqv", "-t", window, "@workspace-layout") == "tiled")
+        eventually(lambda: self.tmux.run("show-options", "-wqv", "-t", window, "@workmux-layout") == "tiled")
         sidebar = next(item.id for item in self.tmux.panes(window) if item.sidebar)
         self.assert_sidebar_layout(window, sidebar, [item.id for item in self.tmux.panes(window)])
 
@@ -2010,8 +2009,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(len(self.tmux.panes(self.tmux.pane(pane).window)), 1)
         self.assertEqual(self.tmux.run("show-options", "-qv", "-t", session, "@workmux-enabled"), "")
 
-    def test_workspace_initial_tab_uses_automatic_shell_name(self):
-        session = self.tmux.new_workspace("new", self.temporary.name)
+    def test_session_initial_window_uses_automatic_shell_name(self):
+        session = self.tmux.new_session("new", self.temporary.name)
         content = self.tmux.content(self.tmux.pane(session + ":"))
         self.assertEqual(self.tmux.run("show-options", "-gwv", "automatic-rename"), "on")
         self.assertEqual(
@@ -2023,26 +2022,26 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             lambda: self.tmux.run(
                 "display-message", "-p", "-t", content.window, "#{window_name}"
             ) == command,
-            "initial tab was not automatically named after its shell",
+            "initial window was not automatically named after its shell",
         )
 
-    def test_workspace_creation_in_existing_server_does_not_apply_isolated_defaults(self):
+    def test_session_creation_in_existing_server_does_not_apply_isolated_defaults(self):
         original, _ = self.native_session()
         self.tmux.run("set-option", "-g", "prefix", "C-a")
         self.tmux.run("set-option", "-g", "status-style", "bg=blue")
-        created = self.tmux.new_workspace("new", self.temporary.name)
+        created = self.tmux.new_session("new", self.temporary.name)
         self.assertEqual(self.tmux.run("show-options", "-gv", "prefix"), "C-a")
         self.assertEqual(self.tmux.run("show-options", "-gv", "status-style"), "bg=blue")
         self.assertEqual(self.tmux.run("show-options", "-qv", "-t", created, "@workmux-enabled"), "1")
         self.assertEqual(self.tmux.run("show-options", "-qv", "-t", original, "@workmux-enabled"), "")
         self.assertEqual(self.tmux.run("show-options", "-sqv", "@workmux-configured"), "")
 
-    def test_new_workspaces_on_integrated_server_do_not_reset_user_defaults(self):
+    def test_new_sessions_on_integrated_server_do_not_reset_user_defaults(self):
         _, pane = self.native_session()
         self.tmux.run("set-option", "-g", "prefix", "C-a")
         self.tmux.enable(pane)
         binding = self.tmux.run("list-keys", "-T", "prefix", "c")
-        created = self.tmux.new_workspace("new", self.temporary.name)
+        created = self.tmux.new_session("new", self.temporary.name)
         self.assertEqual(self.tmux.run("show-options", "-gv", "prefix"), "C-a")
         self.assertEqual(self.tmux.run("list-keys", "-T", "prefix", "c"), binding)
         self.assertEqual(self.tmux.run("show-options", "-qv", "-t", created, "@workmux-enabled"), "1")
@@ -2067,13 +2066,13 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
 
     def test_native_new_window_preserves_name_directory_command_and_detached_flag(self):
         session, pane = self.native_session()
-        self.tmux.run("bind-key", "v", "new-window", "-d", "-n", "user tab", "-c", self.temporary.name,
+        self.tmux.run("bind-key", "v", "new-window", "-d", "-n", "user window", "-c", self.temporary.name,
                       "sleep 999")
         self.tmux.enable(pane)
         master, _, _ = self.attach(session)
         os.write(master, b"\x02v")
         eventually(lambda: len(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}").splitlines()) == 2)
-        window = self.tmux.run("list-windows", "-t", session, "-f", "#{==:#{window_name},user tab}",
+        window = self.tmux.run("list-windows", "-t", session, "-f", "#{==:#{window_name},user window}",
                                "-F", "#{window_id}")
         self.assertTrue(window, "the new window did not retain the requested name")
 
@@ -2109,7 +2108,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         return geometry
 
     def test_all_layouts_preserve_sidebar_panes_focus_and_main_identity(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         bottom = self.tmux.split(right, "down")
         ids = [content.id, sidebar.id, right, bottom]
@@ -2130,7 +2129,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                     self.assertEqual(geometry[content.id][0], 40 if preset.endswith("mirrored") else 37)
 
     def test_layouts_repair_damage_from_native_presets_and_keep_sidebar_focus(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         self.tmux.run("select-layout", "-t", content.window, "even-vertical")
         self.tmux.run("swap-pane", "-d", "-s", sidebar.id, "-t", right)
@@ -2140,7 +2139,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(sidebar.id).active)
 
     def test_layouts_unzoom_and_preserve_content_focus(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         self.tmux.run("resize-pane", "-Z", "-t", right)
         self.tmux.retile(right, "even-vertical")
@@ -2149,18 +2148,18 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id, right])
 
     def test_layout_order_tracks_created_and_closed_content_panes(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         self.tmux.retile(content.id, "main-vertical-mirrored")
         bottom = self.tmux.split(content.id, "down")
         self.tmux.run("kill-pane", "-t", right)
         self.tmux.retile(content.id, "even-horizontal")
         self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id, bottom])
-        order = self.tmux.run("show-options", "-wqv", "-t", content.window, "@workspace-pane-order")
+        order = self.tmux.run("show-options", "-wqv", "-t", content.window, "@workmux-pane-order")
         self.assertEqual(order.split(), [content.id, bottom])
 
     def test_impossible_layout_keeps_previous_geometry(self):
-        _, content, _ = self.workspace()
+        _, content, _ = self.session()
         self.tmux.split(content.id, "right")
         self.tmux.split(content.id, "right")
         self.tmux.run("resize-window", "-t", content.window, "-y", "6")
@@ -2171,13 +2170,13 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(before, after)
 
     def test_one_content_pane_supports_every_layout(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         for preset in LAYOUTS:
             self.tmux.retile(content.id, preset)
             self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id])
 
     def test_bindings_follow_entrypoint_updates_without_reconfiguration(self):
-        session, content, _ = self.workspace()
+        session, content, _ = self.session()
         master, _, _ = self.attach(session)
         self.tmux.run("set-option", "-g", "repeat-time", "0")
         directory = Path(self.temporary.name) / "new installation"
@@ -2207,19 +2206,19 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.run("list-keys", "-T", "prefix", "%"), original_binding)
 
     def test_enabling_preserves_unrelated_bindings_and_options(self):
-        self.workspace()
-        self.tmux.run("bind-key", "c", "display-message", "custom-tab")
+        self.session()
+        self.tmux.run("bind-key", "c", "display-message", "custom-window")
         self.tmux.run("set-option", "-g", "status-position", "bottom")
         self.tmux.run("bind-key", "M-1", "select-layout", "even-horizontal")
-        pane = self.tmux.pane(self.tmux.workspaces()[0].id + ":")
+        pane = self.tmux.pane(self.tmux.sessions()[0].id + ":")
         self.assertEqual(main(["--socket", self.socket, "enable", "--pane", pane.id]), 0)
-        self.assertIn("custom-tab", self.tmux.run("list-keys", "-T", "prefix", "c"))
+        self.assertIn("custom-window", self.tmux.run("list-keys", "-T", "prefix", "c"))
         self.assertEqual(self.tmux.run("show-options", "-gv", "status-position"), "bottom")
         self.assertIn("workmux", self.tmux.run("list-keys", "-T", "prefix", "M-1"))
         self.assertIn("dispatch", self.tmux.run("list-keys", "-T", "prefix", "M-1"))
 
     def test_real_layout_shortcuts_retile_only_content(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         right = self.tmux.split(content.id, "right")
         bottom = self.tmux.split(right, "down")
         master, _, _ = self.attach(session)
@@ -2229,39 +2228,38 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         for number, preset in enumerate(presets, 1):
             os.write(master, b"\x02\x1b" + str(number).encode())
             eventually(lambda: self.tmux.run(
-                "show-options", "-wqv", "-t", content.window, "@workspace-layout",
+                "show-options", "-wqv", "-t", content.window, "@workmux-layout",
             ) == preset)
             self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id, right, bottom])
         os.write(master, b"\x02 ")
         eventually(lambda: self.tmux.run(
-            "show-options", "-wqv", "-t", content.window, "@workspace-layout",
+            "show-options", "-wqv", "-t", content.window, "@workmux-layout",
         ) == "tiled")
         os.write(master, b"\x02\x1b ")
         eventually(lambda: self.tmux.run(
-            "show-options", "-wqv", "-t", content.window, "@workspace-layout",
+            "show-options", "-wqv", "-t", content.window, "@workmux-layout",
         ) == "main-vertical-mirrored")
         self.assert_sidebar_layout(content.window, sidebar.id, [content.id, sidebar.id, right, bottom])
 
-    def test_creation_uses_stable_ids_and_one_live_sidebar_per_tab(self):
-        session, content, sidebar = self.workspace("My Project")
-        workspace = self.tmux.workspaces()[0]
-        self.assertEqual(workspace.id, session)
-        self.assertEqual(workspace.name, "My Project")
-        self.assertEqual(workspace.label, "My Project")
+    def test_creation_uses_stable_ids_and_one_live_sidebar_per_window(self):
+        session_id, content, sidebar = self.session("My Project")
+        session = self.tmux.sessions()[0]
+        self.assertEqual(session.id, session_id)
+        self.assertEqual(session.name, "My Project")
         self.assertEqual(sidebar.width, 36)
         self.assertEqual(self.tmux.run("show-options", "-gv", "status-position"), "top")
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id).startswith("\n ›1:My Project"))
-        self.assertNotIn("WORKSPACES", self.tmux.run("capture-pane", "-p", "-t", sidebar.id))
-        tab_content = self.tmux.new_tab(content.id, "editor")
-        panes = self.tmux.panes(self.tmux.pane(tab_content).window)
+        self.assertNotIn("SESSIONS", self.tmux.run("capture-pane", "-p", "-t", sidebar.id))
+        window_content = self.tmux.new_window(content.id, "editor")
+        panes = self.tmux.panes(self.tmux.pane(window_content).window)
         self.assertEqual(sum(pane.sidebar for pane in panes), 1)
-        self.assertEqual(self.tmux.pane(session + ":").id, tab_content)
+        self.assertEqual(self.tmux.pane(session_id + ":").id, window_content)
         for pane in panes:
             if not pane.sidebar:
                 self.assertEqual(pane.directory, self.temporary.name)
 
     def test_splitting_from_sidebar_preserves_full_height_and_restores_content(self):
-        _, content, sidebar = self.workspace()
+        _, content, sidebar = self.session()
         self.tmux.toggle_sidebar(content.id)
         self.assertTrue(self.tmux.pane(sidebar.id).active)
         right = self.tmux.split(sidebar.id, "right")
@@ -2279,18 +2277,18 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(active.id).active)
 
     def test_validation_does_not_create_extra_sessions(self):
-        self.workspace()
+        self.session()
         for label, directory in (("project-a", self.temporary.name), ("bad:name", self.temporary.name),
                                  ("new", self.temporary.name + "/missing")):
             with self.assertRaises(WorkmuxError):
-                self.tmux.new_workspace(label, directory)
-        self.assertEqual(len(self.tmux.workspaces()), 1)
+                self.tmux.new_session(label, directory)
+        self.assertEqual(len(self.tmux.sessions()), 1)
 
-    def test_workspace_names_and_sidebar_positions_follow_name_order(self):
-        beta, _, sidebar = self.workspace("beta")
-        alpha, _, _ = self.workspace("alpha")
+    def test_session_names_and_sidebar_positions_follow_name_order(self):
+        beta, _, sidebar = self.session("beta")
+        alpha, _, _ = self.session("alpha")
         self.assertEqual(
-            [(workspace.id, workspace.name) for workspace in self.tmux.workspaces()],
+            [(session.id, session.name) for session in self.tmux.sessions()],
             [(alpha, "alpha"), (beta, "beta")],
         )
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id).startswith(
@@ -2301,9 +2299,9 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             "\n ›1:aardvark\n  2:alpha"
         ))
 
-    def test_previous_workspace_dash_is_undimmed_and_matches_native_last_session(self):
-        first, _, first_sidebar = self.workspace("first")
-        second, _, second_sidebar = self.workspace("second")
+    def test_previous_session_dash_is_undimmed_and_matches_native_last_session(self):
+        first, _, first_sidebar = self.session("first")
+        second, _, second_sidebar = self.session("second")
         _, _, client = self.attach(first)
 
         def shows(sidebar, label, *, previous=False):
@@ -2467,60 +2465,60 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(reload_panes(self.tmux), [("pi-native", "0.0", pane, "Skipped: draft")])
         self.assertIn("my unsent draft", capture())
 
-    def test_workspace_name_collision_preserves_native_session(self):
+    def test_session_name_collision_preserves_native_session(self):
         native, pane = self.native_session("taken")
         with self.assertRaisesRegex(WorkmuxError, "duplicate session"):
-            self.tmux.new_workspace("taken", self.temporary.name)
+            self.tmux.new_session("taken", self.temporary.name)
         self.assertEqual(self.tmux.pane(pane).session, native)
-        self.assertEqual(self.tmux.workspaces(), [])
+        self.assertEqual(self.tmux.sessions(), [])
 
-    def test_manually_renamed_session_does_not_break_workspace_creation(self):
-        first, _, _ = self.workspace()
+    def test_manually_renamed_session_does_not_break_session_creation(self):
+        first, _, _ = self.session()
         self.tmux.run("rename-session", "-t", first, "manual-name")
-        second, _, _ = self.workspace("next")
-        self.assertEqual(len(self.tmux.workspaces()), 2)
+        second, _, _ = self.session("next")
+        self.assertEqual(len(self.tmux.sessions()), 2)
         self.assertNotEqual(first, second)
 
     def test_directory_shell_metacharacters_are_literal(self):
         directory = Path(self.temporary.name) / "source ' ; $(echo nope)"
         directory.mkdir()
-        session = self.tmux.new_workspace("safe", str(directory))
+        session = self.tmux.new_session("safe", str(directory))
         self.assertEqual(self.tmux.pane(session + ":").directory, str(directory))
-        self.assertEqual(self.tmux.workspaces()[0].directory, str(directory))
+        self.assertEqual(self.tmux.sessions()[0].directory, str(directory))
 
-    def test_real_prefix_bindings_and_picker_switch_workspaces(self):
-        first, content, sidebar = self.workspace("first")
-        second, _, _ = self.workspace("second")
+    def test_real_prefix_bindings_and_picker_switch_sessions(self):
+        first, content, sidebar = self.session("first")
+        second, _, _ = self.session("second")
         master, _, client = self.attach(first)
         self.tmux.run("set-option", "-g", "repeat-time", "0")
         # Actual terminal input exercises generated run-shell commands and quoting.
         os.write(master, b"\x02c")
         eventually(lambda: len(self.tmux.run("list-windows", "-t", first, "-F", "#{window_id}").splitlines()) == 2)
-        tab = eventually(lambda: (pane if (pane := self.tmux.pane(first + ":")).window != content.window
+        window = eventually(lambda: (pane if (pane := self.tmux.pane(first + ":")).window != content.window
                                   and len(self.tmux.panes(pane.window)) == 2 else None),
-                         "new tab was not selected with its sidebar ready")
+                         "new window was not selected with its sidebar ready")
         os.write(master, b"\x02%")
-        eventually(lambda: len(self.tmux.panes(tab.window)) == 3)
+        eventually(lambda: len(self.tmux.panes(window.window)) == 3)
         os.write(master, b'\x02"')
-        eventually(lambda: len(self.tmux.panes(tab.window)) == 4)
+        eventually(lambda: len(self.tmux.panes(window.window)) == 4)
         modes = self.tmux.run("list-panes", "-s", "-t", first, "-F", "#{pane_in_mode}")
         self.assertTrue(all(mode == "0" for mode in modes.splitlines()), modes)
         os.write(master, b"\x02s")
         eventually(lambda: self.tmux.pane(first + ":").sidebar)
         selected_sidebar = self.tmux.pane(first + ":")
-        # Wait for both rows before navigating; the first snapshot may predate the second workspace.
+        # Wait for both rows before navigating; the first snapshot may predate the second session.
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", selected_sidebar.id)
                    .startswith("\n ›1:first\n  2:second\n"))
         self.tmux.run("send-keys", "-t", selected_sidebar.id, "Down", "Enter")
         eventually(lambda: self.client_session(client) == second)
         self.assertFalse(self.tmux.pane(second + ":").sidebar)
         self.tmux.run("switch-client", "-c", client, "-t", first)
-        self.assertEqual(self.tmux.pane(first + ":").window, tab.window)
+        self.assertEqual(self.tmux.pane(first + ":").window, window.window)
 
     def test_sidebar_width_follows_global_option_and_rejects_manual_resizing(self):
         self.native_session()
         self.tmux.run("set-option", "-g", "@workmux-sidebar-width", "28")
-        session = self.tmux.new_workspace("sized", self.temporary.name)
+        session = self.tmux.new_session("sized", self.temporary.name)
         sidebar = next(pane for pane in self.tmux.panes(session + ":") if pane.sidebar)
         self.assertEqual(sidebar.width, 28)
 
@@ -2534,7 +2532,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         )
 
     def test_resizing_restores_sidebar_width_and_zoom_does_not_fight_it(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         master, client, _ = self.attach(session)
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
         os.kill(client.pid, signal.SIGWINCH)
@@ -2551,11 +2549,11 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.tmux.pane(sidebar.id).width == 20)
 
     def test_mouse_wheel_scrolls_sidebar_without_selecting_and_clicks_scrolled_row(self):
-        first, content, sidebar = self.workspace("repo-00")
+        first, content, sidebar = self.session("repo-00")
         self.tmux.run("set-option", "-s", "focus-events", "on")
         sessions = [first]
         for index in range(1, 12):
-            session, _, _ = self.workspace(f"repo-{index:02}")
+            session, _, _ = self.session(f"repo-{index:02}")
             sessions.append(session)
         master, client_process, client = self.attach(first)
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 120, 0, 0))
@@ -2585,27 +2583,27 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.client_session(client) == sessions[3])
         self.assertFalse(self.tmux.pane(sessions[3] + ":").sidebar)
 
-    def test_mouse_click_selects_workspace_from_content_focus(self):
-        first, content, sidebar = self.workspace("first")
-        second, _, _ = self.workspace("second")
+    def test_mouse_click_selects_session_from_content_focus(self):
+        first, content, sidebar = self.session("first")
+        second, _, _ = self.session("second")
         self.tmux.run("set-option", "-s", "focus-events", "on")
         master, _, client = self.attach(first)
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id)
                    .startswith("\n ›1:first\n  2:second\n"))
-        # Second workspace is pane row 2, plus one top status row (SGR coordinates are 1-based).
+        # Second session is pane row 2, plus one top status row (SGR coordinates are 1-based).
         os.write(master, b"\x1b[<0;3;4M\x1b[<0;3;4m")
         eventually(lambda: self.client_session(client) == second)
         self.assertFalse(self.tmux.pane(second + ":").sidebar)
         self.assertTrue(self.tmux.pane(content.id).active)
         other = next(item for item in self.tmux.panes(self.tmux.pane(second + ":").window) if item.sidebar)
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", other.id).startswith("\n -1:first"))
-        # The first workspace is on pane row 1, below the restored blank row.
+        # The first session is on pane row 1, below the restored blank row.
         os.write(master, b"\x1b[<0;3;3M\x1b[<0;3;3m")
         eventually(lambda: self.client_session(client) == first)
         self.assertFalse(self.tmux.pane(first + ":").sidebar)
 
     def test_sidebar_focus_returns_to_the_actual_previous_content_pane(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         other = self.tmux.split(content.id, "down")
         self.tmux.run("set-option", "-s", "focus-events", "on")
         master, _, _ = self.attach(session)
@@ -2628,7 +2626,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(other).active)
 
     def test_sidebar_focus_recovery_preserves_intentional_sidebar_navigation(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         active = self.tmux.split(content.id, "down")
         previous = self.tmux.split(active, "right")
         background = self.tmux.split(previous, "down")
@@ -2644,14 +2642,14 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.tmux.pane(session + ":").id == previous)
 
     def test_sidebar_focus_returns_on_attach_without_an_active_pane_change(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         self.tmux.run("select-pane", "-t", sidebar.id)
         self.tmux.run("set-option", "-s", "focus-events", "on")
         self.attach(session)
         eventually(lambda: self.tmux.pane(content.id).active)
 
     def test_blank_sidebar_click_returns_focus(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         self.tmux.run("set-option", "-s", "focus-events", "on")
         self.tmux.run("set-hook", "-ag", "pane-focus-in", "set-option -s @focus-observed yes")
         master, _, _ = self.attach(session)
@@ -2665,19 +2663,19 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.pane(session + ":").id, content.id)
 
     def test_focus_hook_ignores_unowned_panes_and_sidebar_only_windows(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         self.assertEqual(self.tmux.run("show-options", "-sv", "focus-events"), "off")
         self.tmux.run("select-pane", "-t", sidebar.id)
         self.assertTrue(self.tmux.pane(sidebar.id).active)  # Keyboard access with focus-events off.
-        self.tmux.run("set-option", "-pu", "-t", sidebar.id, "@workspace-sidebar")
+        self.tmux.run("set-option", "-pu", "-t", sidebar.id, "@workmux-sidebar")
         self.tmux.run("set-hook", "-R", "-t", sidebar.id, "pane-focus-in")
         self.assertTrue(self.tmux.pane(sidebar.id).active)
         _, pane = self.native_session("unmanaged")
         self.tmux.run("split-window", "-d", "-h", "-t", pane)
-        self.tmux.run("set-option", "-p", "-t", pane, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-sidebar", "1")
         self.tmux.run("set-hook", "-R", "-t", pane, "pane-focus-in")
         self.assertTrue(self.tmux.pane(pane).active)
-        self.tmux.run("set-option", "-p", "-t", sidebar.id, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", sidebar.id, "@workmux-sidebar", "1")
         # Replace the UI so its ordinary empty-window cleanup does not close this fixture.
         self.tmux.run("respawn-pane", "-k", "-t", sidebar.id, "sleep 600")
         self.tmux.run("kill-pane", "-t", content.id)
@@ -2687,26 +2685,26 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertTrue(self.tmux.pane(sidebar.id).active)
         self.assertEqual(len(self.tmux.panes(sidebar.window)), 1)
 
-    def test_workspace_and_tab_navigation_bindings_work_from_terminal(self):
-        first, original, _ = self.workspace("first")
-        second, _, _ = self.workspace("second")
-        tab = self.tmux.new_tab(original.id, "editor")
+    def test_session_and_window_navigation_bindings_work_from_terminal(self):
+        first, original, _ = self.session("first")
+        second, _, _ = self.session("second")
+        window = self.tmux.new_window(original.id, "editor")
         master, _, client = self.attach(first)
         self.tmux.run("set-option", "-g", "repeat-time", "0")
         os.write(master, b"\x02\x1b[D")
         eventually(lambda: self.tmux.pane(first + ":").window == original.window)
         os.write(master, b"\x02\x1b[C")
-        eventually(lambda: self.tmux.pane(first + ":").id == tab)
+        eventually(lambda: self.tmux.pane(first + ":").id == window)
         os.write(master, b"\x02\x1b[B")
         eventually(lambda: self.client_session(client) == second)
         os.write(master, b"\x02\x1b[A")
         eventually(lambda: self.client_session(client) == first)
-        self.assertEqual(self.tmux.pane(first + ":").id, tab)
+        self.assertEqual(self.tmux.pane(first + ":").id, window)
 
-    def test_detach_reattach_keeps_workspace_tabs_and_panes(self):
-        session, content, _ = self.workspace()
-        tab = self.tmux.new_tab(content.id, "editor")
-        self.tmux.split(tab, "right")
+    def test_detach_reattach_keeps_session_windows_and_panes(self):
+        session, content, _ = self.session()
+        window = self.tmux.new_window(content.id, "editor")
+        self.tmux.split(window, "right")
         _, _, client = self.attach(session)
         windows = self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}")
         panes = self.tmux.run("list-panes", "-s", "-t", session, "-F", "#{pane_id}")
@@ -2715,28 +2713,28 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.attach(session)
         self.assertEqual(self.tmux.run("list-windows", "-t", session, "-F", "#{window_id}"), windows)
         self.assertEqual(self.tmux.run("list-panes", "-s", "-t", session, "-F", "#{pane_id}"), panes)
-        self.assertEqual(self.tmux.pane(session + ":").window, self.tmux.pane(tab).window)
+        self.assertEqual(self.tmux.pane(session + ":").window, self.tmux.pane(window).window)
 
-    def test_agent_pane_title_updates_sidebar_with_tab_name_fallback(self):
-        session, content, sidebar = self.workspace()
+    def test_agent_pane_title_updates_sidebar_with_window_name_fallback(self):
+        session, content, sidebar = self.session()
         self.tmux.run('respawn-pane', '-k', '-t', content.id, 'sleep 60')
-        self.tmux.run('rename-window', '-t', content.window, 'fallback tab')
+        self.tmux.run('rename-window', '-t', content.window, 'fallback window')
         self.tmux.run('select-pane', '-t', content.id, '-T', 'π - workmux')
         self.tmux.report_agent_state(content.id, 'working', os.getpid())
         self.attach(session)
         capture = lambda: self.tmux.run('capture-pane', '-p', '-t', sidebar.id)
         eventually(lambda: 'π - workmux' in capture())
-        self.assertEqual(self.tmux.attention_tabs()[0].name, 'fallback tab')
+        self.assertEqual(self.tmux.attention_windows()[0].name, 'fallback window')
         self.tmux.run('select-pane', '-t', content.id, '-T', 'new ; $x')
         eventually(lambda: 'new ; $x' in capture())
-        self.assertEqual(self.tmux.attention_tabs()[0].title, 'new ; $x')
+        self.assertEqual(self.tmux.attention_windows()[0].title, 'new ; $x')
         self.tmux.run('select-pane', '-t', content.id, '-T', '')
-        eventually(lambda: 'fallback tab' in capture())
-        self.assertIsNone(self.tmux.attention_tabs()[0].title)
+        eventually(lambda: 'fallback window' in capture())
+        self.assertIsNone(self.tmux.attention_windows()[0].title)
         self.assertEqual(self.tmux.pane(content.id).window, content.window)
 
     def test_sidebar_uses_trimmed_pane_border_text_for_each_agent(self):
-        session, first, sidebar = self.workspace()
+        session, first, sidebar = self.session()
         second = self.tmux.split(first.id, 'right')
         titles = {first.id: 'first agent', second: 'second agent'}
         for pane, title in titles.items():
@@ -2747,8 +2745,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.attach(session)
 
         def agent_labels():
-            return {agent.pane: agent.title for tab in self.tmux.sidebar_snapshot().activity.tabs
-                    for agent in tab.agents}
+            return {agent.pane: agent.title for window in self.tmux.sidebar_snapshot().activity.windows
+                    for agent in window.agents}
 
         def set_border(fmt):
             self.tmux.run('set-option', '-w', '-t', first.window, 'pane-border-format', fmt)
@@ -2765,7 +2763,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(agent_labels(), titles)
 
     def test_split_agents_keep_own_titles_and_select_each_pane(self):
-        session, content, sidebar = self.workspace()
+        session, content, sidebar = self.session()
         self.tmux.run('respawn-pane', '-k', '-t', content.id, 'sleep 60')
         shell = self.tmux.run('split-window', '-h', '-t', content.id, '-P', '-F',
                               '#{pane_id}', 'sleep 60')
@@ -2780,8 +2778,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.run('select-pane', '-t', shell, '-T', 'right agent')
         self.tmux.report_agent_state(shell, 'working', os.getpid())
         eventually(lambda: 'left agent' in capture() and 'right agent' in capture())
-        tabs = self.tmux.attention_tabs()
-        rows = sidebar_rows(self.tmux.workspaces(), tabs)
+        windows = self.tmux.attention_windows()
+        rows = sidebar_rows(self.tmux.sessions(), windows)
         agent_rows = [row for row in rows if row.pane]
         self.assertEqual({row.pane for row in agent_rows}, {content.id, shell})
         self.assertEqual(len({row.key for row in agent_rows}), 2)
@@ -2790,12 +2788,12 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             window_index = self.tmux.run('display-message', '-p', '-t', row.pane, '#{window_index}')
             self.assertIn(f'{window_index}.{pane_index}:', row.text)
             eventually(lambda: f'{window_index}.{pane_index}:' in capture())
-            self.tmux.select_tab(session, content.window, sidebar.id, client,
+            self.tmux.select_window(session, content.window, sidebar.id, client,
                                  destination_pane=row.pane)
             self.assertEqual(self.tmux.pane(session + ':').id, row.pane)
         original_keys = {row.pane: row.key for row in agent_rows}
         self.tmux.run('set-option', '-w', '-t', content.window, 'pane-base-index', '5')
-        renumbered = [row for row in sidebar_rows(self.tmux.workspaces(), self.tmux.attention_tabs())
+        renumbered = [row for row in sidebar_rows(self.tmux.sessions(), self.tmux.attention_windows())
                       if row.pane]
         for row in renumbered:
             pane_index = self.tmux.run('display-message', '-p', '-t', row.pane, '#{pane_index}')
@@ -2804,7 +2802,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.report_agent_state(shell, 'idle')
         eventually(lambda: 'right agent' not in capture() and 'left agent' in capture())
         with self.assertRaisesRegex(WorkmuxError, 'agent pane'):
-            self.tmux.select_tab(session, content.window, sidebar.id, client,
+            self.tmux.select_window(session, content.window, sidebar.id, client,
                                  destination_pane='%999999')
 
     def test_agent_state_is_reported_before_enable_and_rendered_as_tree(self):
@@ -2813,7 +2811,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                                "--pane", pane, "--pid", str(os.getpid())]), 0)
         self.tmux.enable(pane)
         window = self.tmux.pane(pane).window
-        current = self.tmux.new_tab(pane, "current")
+        current = self.tmux.new_window(pane, "current")
         sidebar = next(item for item in self.tmux.panes(self.tmux.pane(current).window) if item.sidebar)
         self.attach(session)
         for state, symbol in (("working", "♥"), ("attention", "\x1b[31m▲"), ("finished", "\x1b[32m▲")):
@@ -2823,15 +2821,15 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             eventually(lambda: any(symbol in line and "✦" in line for line in
                                    self.tmux.run("capture-pane", "-ep", "-t", sidebar.id).splitlines()),
                        f"sidebar did not show the {state} indicator")
-            tab = next(tab for tab in self.tmux.attention_tabs() if tab.id == window)
-            self.assertEqual(tab.state, state)
-            self.assertEqual(tab.pane, pane)
-            self.assertEqual(tab.session, session)
+            activity = next(item for item in self.tmux.attention_windows() if item.id == window)
+            self.assertEqual(activity.state, state)
+            self.assertEqual(activity.pane, pane)
+            self.assertEqual(activity.session, session)
         self.tmux.report_agent_state(pane, "idle")
         self.tmux.run("select-window", "-t", window)
         eventually(lambda: not any(line.startswith('▲ ') for line in
                                    self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()))
-        self.assertFalse(any(tab.id == window for tab in self.tmux.attention_tabs()))
+        self.assertFalse(any(item.id == window for item in self.tmux.attention_windows()))
         with self.assertRaisesRegex(WorkmuxError, "sidebar"):
             self.tmux.report_agent_state(sidebar.id, "working")
 
@@ -2845,7 +2843,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             self.tmux.run("set-option", "-g", option, value)
         self.tmux.enable(pane)
         original = self.tmux.pane(pane)
-        current = self.tmux.new_tab(pane, "current")
+        current = self.tmux.new_window(pane, "current")
         _, unmanaged = self.native_session("plain")
         self.tmux.report_agent_state(unmanaged, "working", os.getpid())
         self.tmux.run("set-option", "-w", "-t", self.tmux.pane(unmanaged).window,
@@ -2880,10 +2878,10 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.pane(pane).id, pane)
 
     def test_window_status_matches_priority_native_alerts_and_clearing(self):
-        session, content, _ = self.workspace()
+        session, content, _ = self.session()
         working = self.tmux.split(content.id, "right")
         attention = self.tmux.split(working, "down")
-        observer = self.tmux.new_tab(content.id, "observer")
+        observer = self.tmux.new_window(content.id, "observer")
         self.attach(session)
         indicator = lambda: self.tmux.run("display-message", "-p", "-t", content.id,
                                           "#{@workmux-agent-indicator}")
@@ -2926,8 +2924,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: indicator() == "◆")
 
     def test_window_status_publisher_fails_over_and_reload_resynchronizes(self):
-        first, content, leader = self.workspace("first")
-        second, other, follower = self.workspace("second")
+        first, content, leader = self.session("first")
+        second, other, follower = self.session("second")
         self.attach(second)
         self.tmux.report_agent_state(other.id, "working", os.getpid())
         indicator = lambda: self.tmux.run("display-message", "-p", "-t", other.id,
@@ -2949,8 +2947,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.pane(other.id).id, other.id)
 
     def test_window_status_rechecks_ownership_and_tolerates_closed_targets(self):
-        first, content, leader = self.workspace("first")
-        second, other, follower = self.workspace("second")
+        first, content, leader = self.session("first")
+        second, other, follower = self.session("second")
         # Stop automatic publication while retaining live owned pane metadata,
         # so this test can change ownership between a snapshot and its write.
         for sidebar in (leader, follower):
@@ -2965,47 +2963,47 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                                        "@workmux-agent-indicator"), "untouched")
         self.tmux.run("set-option", "-t", second, "@workmux", "1")
         indicators.update(self.tmux.activity_snapshot())
-        self.tmux.run("set-option", "-p", "-t", leader.id, "@workspace-sidebar", "0")
+        self.tmux.run("set-option", "-p", "-t", leader.id, "@workmux-sidebar", "0")
         indicators.publish(self.tmux)
         self.assertEqual(self.tmux.run("show-options", "-wqv", "-t", other.window,
                                        "@workmux-agent-indicator"), "untouched")
-        self.tmux.run("set-option", "-p", "-t", leader.id, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", leader.id, "@workmux-sidebar", "1")
         indicators.update(self.tmux.activity_snapshot())
         self.tmux.run("kill-window", "-t", other.window)
         indicators.publish(self.tmux)  # Missing target is best-effort decoration.
         self.assertEqual(self.tmux.pane(content.id).session, first)
 
-    def test_mouse_click_native_alert_row_focuses_tab_and_clears_alert(self):
-        session, content, _ = self.workspace()
-        current = self.tmux.new_tab(content.id, "current")
+    def test_mouse_click_native_alert_row_focuses_window_and_clears_alert(self):
+        session, content, _ = self.session()
+        current = self.tmux.new_window(content.id, "current")
         sidebar = next(item for item in self.tmux.panes(self.tmux.pane(current).window) if item.sidebar)
         master, _, _ = self.attach(session)
         self.tmux.run("send-keys", "-t", content.id, "printf '\\a'", "Enter")
-        eventually(lambda: any(tab.id == content.window and tab.state == "alert"
-                               for tab in self.tmux.attention_tabs()))
+        eventually(lambda: any(window.id == content.window and window.state == "alert"
+                               for window in self.tmux.attention_windows()))
         eventually(lambda: any(line.startswith("▲ └ ") for line in
                                self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()))
-        # Child of the first workspace: pane row 2, plus the top status line.
+        # Child of the first session: pane row 2, plus the top status line.
         os.write(master, b"\x1b[<0;3;4M\x1b[<0;3;4m")
         eventually(lambda: self.tmux.pane(session + ":").id == content.id)
-        eventually(lambda: not any(tab.id == content.window for tab in self.tmux.attention_tabs()))
+        eventually(lambda: not any(window.id == content.window for window in self.tmux.attention_windows()))
 
-    def test_bell_from_previous_workspace_uses_the_gutter(self):
-        first, content, _ = self.workspace("first")
-        second, _, sidebar = self.workspace("second")
+    def test_bell_from_previous_session_uses_the_gutter(self):
+        first, content, _ = self.session("first")
+        second, _, sidebar = self.session("second")
         _, _, client = self.attach(first)
         self.tmux.run("switch-client", "-c", client, "-t", second)
         eventually(lambda: self.client_session(client) == second)
         self.tmux.run("send-keys", "-t", content.id, "printf '\\a'", "Enter")
-        eventually(lambda: any(tab.id == content.window and tab.state == "alert"
-                               for tab in self.tmux.attention_tabs()))
+        eventually(lambda: any(window.id == content.window and window.state == "alert"
+                               for window in self.tmux.attention_windows()))
         eventually(lambda: any(line.startswith("▲ └ ") for line in
                                self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()),
-                   "native alert did not appear in the gutter of the inactive workspace")
+                   "native alert did not appear in the gutter of the inactive session")
 
     def test_mouse_click_agent_alert_clears_finished_and_attention_rows(self):
-        session, content, original_sidebar = self.workspace()
-        current = self.tmux.new_tab(content.id, "current")
+        session, content, original_sidebar = self.session()
+        current = self.tmux.new_window(content.id, "current")
         window = self.tmux.pane(current).window
         sidebar = next(item for item in self.tmux.panes(window) if item.sidebar)
         master, _, _ = self.attach(session)
@@ -3018,7 +3016,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                            self.tmux.run("capture-pane", "-ep", "-t", sidebar.id))
                 os.write(master, b"\x1b[<0;3;4M\x1b[<0;3;4m")
                 eventually(lambda: self.tmux.pane(session + ":").id == content.id)
-                eventually(lambda: not any(tab.id == content.window for tab in self.tmux.attention_tabs()))
+                eventually(lambda: not any(window.id == content.window for window in self.tmux.attention_windows()))
                 eventually(lambda: not pane_contains_any(self.tmux, original_sidebar.id, ("▲",)))
                 report = json.loads(self.tmux.run("show-options", "-pqv", "-t", content.id, "@workmux-agent"))
                 self.assertEqual(report["state"], state)  # Clearing alerts need not mutate agent reports.
@@ -3026,32 +3024,32 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: pane_contains_any(self.tmux, original_sidebar.id, ("♥",)))
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", content.id, "#{window_bell_flag}"), "0")
 
-    def test_mouse_click_agent_row_switches_workspace_and_focuses_attention_pane(self):
-        first, _, sidebar = self.workspace("first")
-        second, original, _ = self.workspace("second")
-        working = self.tmux.new_tab(original.id, "review")
+    def test_mouse_click_agent_row_switches_session_and_focuses_attention_pane(self):
+        first, _, sidebar = self.session("first")
+        second, original, _ = self.session("second")
+        working = self.tmux.new_window(original.id, "review")
         attention = self.tmux.split(working, "right")
         target = self.tmux.pane(working).window
         self.tmux.report_agent_state(working, "working", os.getpid())
         self.tmux.report_agent_state(attention, "attention", os.getpid())
-        self.tmux.new_tab(working, "unrelated")
+        self.tmux.new_window(working, "unrelated")
         self.tmux.run("set-option", "-s", "focus-events", "on")
         master, _, client = self.attach(first)
         self.tmux.run("send-keys", "-t", attention, "printf '\\a'", "Enter")
         eventually(lambda: any(line.startswith('▲ ') and '✦' in line for line in
                                self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()))
-        # First workspace, second workspace, then its child: global terminal row 5.
+        # First session, second session, then its child: global terminal row 5.
         os.write(master, b"\x1b[<0;3;5M\x1b[<0;3;5m")
         eventually(lambda: self.client_session(client) == second)
         eventually(lambda: self.tmux.pane(second + ":").id == attention)
         self.assertEqual(self.tmux.pane(second + ":").window, target)
-        self.assertEqual(next(tab.state for tab in self.tmux.attention_tabs() if tab.id == target), "working")
+        self.assertEqual(next(window.state for window in self.tmux.attention_windows() if window.id == target), "working")
 
     @unittest.skipUnless(Path("/proc/self/fd").exists(), "command-hook TTY verification needs Linux procfs")
     def test_command_hooks_report_live_harness_pid_in_private_tmux(self):
         for harness in ("codex", "claude"):
             with self.subTest(harness=harness):
-                session, content, _ = self.workspace(f"hooks-{harness}")
+                session, content, _ = self.session(f"hooks-{harness}")
                 script = Path(self.temporary.name) / f"{harness}-hook-driver.py"
                 command = f'workmux agent hook {harness} --pid "$PPID" 2>/dev/null || true'
                 script.write_text(
@@ -3068,8 +3066,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                 self.tmux.run("send-keys", "-t", content.id,
                               shlex.join([sys.executable, str(script)]), "Enter")
                 eventually(lambda: "HOOK-DRIVER-READY" in self.tmux.run("capture-pane", "-p", "-t", content.id))
-                # Watch from another tab so BEL becomes a pending native alert.
-                self.tmux.new_tab(content.id, "observer")
+                # Watch from another window so BEL becomes a pending native alert.
+                self.tmux.new_window(content.id, "observer")
                 pid = None
                 for event, expected in (("UserPromptSubmit", "working"), ("PermissionRequest", "attention"),
                                         ("PostToolUse", "working"), ("Stop", "finished")):
@@ -3084,16 +3082,16 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                         pid = report["pid"]
                     self.assertEqual(report["pid"], pid)
                     os.kill(pid, 0)  # The recorded PID is not the already-exited hook.
-                eventually(lambda: any(tab.state == "finished" and tab.pane == content.id
-                                       for tab in self.tmux.attention_tabs()))
+                eventually(lambda: any(window.state == "finished" and window.pane == content.id
+                                       for window in self.tmux.attention_windows()))
                 self.tmux.run("send-keys", "-t", content.id, "SessionEnd", "Enter")
                 eventually(lambda: self.tmux.run("show-options", "-pqv", "-t", content.id, "@workmux-agent") == "")
                 self.tmux.run("send-keys", "-t", content.id, "quit", "Enter")
 
     def test_keyboard_navigation_selects_child_row(self):
-        first, content, sidebar = self.workspace("first")
-        second, original, _ = self.workspace("second")
-        target = self.tmux.new_tab(original.id, "build")
+        first, content, sidebar = self.session("first")
+        second, original, _ = self.session("second")
+        target = self.tmux.new_window(original.id, "build")
         self.tmux.report_agent_state(target, "working", os.getpid())
         self.attach(first)
         self.tmux.toggle_sidebar(content.id)
@@ -3103,57 +3101,57 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.pane(second + ":").id, target)
 
     def test_agent_row_target_survives_window_rename_and_reindex(self):
-        session, original, _ = self.workspace()
-        target = self.tmux.new_tab(original.id, "before")
+        session, original, _ = self.session()
+        target = self.tmux.new_window(original.id, "before")
         window = self.tmux.pane(target).window
         self.tmux.report_agent_state(target, "working", os.getpid())
         self.tmux.run("rename-window", "-t", window, "after rename")
         self.tmux.run("move-window", "-s", window, "-t", session + ":9")
         self.tmux.run("select-window", "-t", original.window)
         self.attach(session)
-        self.tmux.select_tab(session, window, original.id)
+        self.tmux.select_window(session, window, original.id)
         self.assertEqual(self.tmux.pane(session + ":").id, target)
-        tab = next(tab for tab in self.tmux.attention_tabs() if tab.id == window)
-        self.assertEqual(tab.index, 9)
-        self.assertEqual(tab.name, "after rename")
+        activity = next(item for item in self.tmux.attention_windows() if item.id == window)
+        self.assertEqual(activity.index, 9)
+        self.assertEqual(activity.name, "after rename")
 
-    def test_selecting_stale_or_wrong_workspace_tab_does_not_switch_client(self):
-        first, content, _ = self.workspace("first")
-        second, other, _ = self.workspace("second")
+    def test_selecting_stale_or_wrong_session_window_does_not_switch_client(self):
+        first, content, _ = self.session("first")
+        second, other, _ = self.session("second")
         self.attach(first)
         with self.assertRaises(WorkmuxError):
-            self.tmux.select_tab(first, other.window, content.id)
+            self.tmux.select_window(first, other.window, content.id)
         self.assertEqual(self.tmux.pane(first + ":").id, content.id)
-        stale = self.tmux.new_tab(other.id, "stale")
+        stale = self.tmux.new_window(other.id, "stale")
         window = self.tmux.pane(stale).window
         self.tmux.run("kill-window", "-t", window)
         with self.assertRaises(WorkmuxError):
-            self.tmux.select_tab(second, window, content.id)
+            self.tmux.select_window(second, window, content.id)
         self.assertEqual(self.tmux.pane(first + ":").id, content.id)
 
     def test_agent_process_exit_removes_stale_working_state(self):
-        _, content, _ = self.workspace()
+        _, content, _ = self.session()
         process = subprocess.Popen(["sleep", "30"])
         try:
             self.tmux.report_agent_state(content.id, "working", process.pid)
-            self.assertTrue(any(tab.id == content.window for tab in self.tmux.attention_tabs()))
+            self.assertTrue(any(window.id == content.window for window in self.tmux.attention_windows()))
             process.terminate()
             process.wait(timeout=3)
-            self.assertFalse(any(tab.id == content.window for tab in self.tmux.attention_tabs()))
+            self.assertFalse(any(window.id == content.window for window in self.tmux.attention_windows()))
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait()
 
-    def test_tab_selection_without_attached_client_has_clear_error(self):
-        session, content, _ = self.workspace()
+    def test_window_selection_without_attached_client_has_clear_error(self):
+        session, content, _ = self.session()
         with self.assertRaisesRegex(WorkmuxError, "exactly one attached client"):
-            self.tmux.select_tab(session, content.window, content.id)
+            self.tmux.select_window(session, content.window, content.id)
 
     def test_selection_without_attached_client_has_clear_error(self):
-        session, _, sidebar = self.workspace()
+        session, _, sidebar = self.session()
         with self.assertRaisesRegex(WorkmuxError, "exactly one attached client"):
-            self.tmux.select_workspace(session, sidebar.id)
+            self.tmux.select_session(session, sidebar.id)
 
     def test_empty_server_is_normal(self):
-        self.assertEqual(self.tmux.workspaces(), [])
+        self.assertEqual(self.tmux.sessions(), [])

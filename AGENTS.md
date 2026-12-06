@@ -29,30 +29,31 @@
   and dispatch. Preserve native fallback behavior in non-enabled sessions.
 - `workmux/core.py`: tmux operations, sidebar/layout helpers, and internal defaults
   for the optional isolated-server workflow.
+- `workmux/session_prompt.py`: interactive session creation and directory completion.
 - `workmux/layouts.py`: pure geometry and portable tmux layout serialization.
-- `workmux/sidebar.py`: terminal rendering and workspace navigation. Keep cursor
+- `workmux/sidebar.py`: terminal rendering and session navigation. Keep cursor
   movement, scrolling, and the working heart's pulse local; refresh pane
   geometry/focus on a separate cadence and validate current tmux targets when
   activating a row.
-- `workmux/sidebar_state.py`: share server-wide workspace, checkout, Git status,
+- `workmux/sidebar_state.py`: share server-wide session, checkout, Git status,
   and activity snapshots across sidebars on the same tmux server. Background
-  cache staleness must not prevent local geometry repair or empty-tab cleanup.
+  cache staleness must not prevent local geometry repair or empty-window cleanup.
 - `workmux/status.py`: shared activity symbols and plain window-status
   publication. Elect one live owned sidebar from the activity snapshot; batch
   changed window options without changing status formats or refresh intervals.
   Keep symbols steady because tmux option writes redraw clients and can
   interrupt terminal cursor blinking.
 - `workmux/checkouts.py`: bounded, read-only background discovery of Git checkouts
-  and linked worktrees beneath saved workspace directories, including plain
+  and linked worktrees beneath saved session directories, including plain
   containers and nested checkouts. Walk directory names within the configured
   depth and existing scan budgets; never follow discovered directory symlinks,
   descend into `.git`, or read checkout file contents.
 - `workmux/git_status.py`: optional, local-only Git probes and nonblocking sidebar
-  cache. Use saved workspace directories, preserve filenames as opaque porcelain
+  cache. Use saved session directories, preserve filenames as opaque porcelain
   records, and never fetch or take optional index locks.
 - `workmux/plugins.py`: explicit, safe installation/removal and status reporting
   for bundled agent integrations, including checksum-verified JSON hook files.
-- `workmux/teams.py`: launch a three-pane Pi team in a new tab after the caller,
+- `workmux/teams.py`: launch a three-pane Pi team in a new window after the caller,
   resolve project launch profiles, and manage optional Linux worker replacement.
   Store role assignments as window metadata keyed by stable pane IDs; clearing
   assignments must not stop any process. `workmux/team_worker.py` records the
@@ -81,6 +82,9 @@
   and activation bindings are user opt-ins, not installed by workmux.
 - Snapshot only owned bindings in tmux's memory. Recognize wrappers on re-enable
   and do not overwrite later user/plugin edits or recreate removed bindings.
+- Use tmux terminology: sessions contain windows and windows contain panes.
+  Session names come from tmux; do not maintain a separate display-label option.
+  Workmux-owned pane/session/window options use the `@workmux` namespace.
 - Target sessions, windows, and panes by stable IDs, not mutable names or indexes.
 - Sidebar focus restoration uses owned, indexed runtime `pane-focus-in` and
   `window-pane-changed` hooks. Preserve inherited and local user hooks, do not
@@ -92,8 +96,8 @@
 - Sidebar reload respawns only owned panes in managed sessions, in place, using
   the invoking installation. Recheck ownership in tmux before respawning; preserve
   content, pane IDs, layout, focus, and zoom. Do not recreate missing sidebars.
-- Close tabs when only their owned sidebar remains; closing the final tab ends
-  the workspace. Recheck ownership and pane count in tmux before destruction,
+- Close windows when only their owned sidebar remains; closing the final window ends
+  the session. Recheck ownership and pane count in tmux before destruction,
   preserve live content, and honor native lifecycle settings.
 - Legacy tmux layouts assign panes by list order, not serialized IDs. Cover
   mirrored layouts and pane identity in integration tests.
@@ -112,38 +116,38 @@
   IDs and dead panes. Attention/finished states classify pending native alerts;
   hide them when alerts are cleared, while working stays visible independently.
   Preserve tmux's native alert monitoring/clearing behavior.
-- Checkout rows use stable session IDs and checkout paths; associated tabs use
-  explicit window metadata, never shell cwd or branch names. Open tabs lazily,
+- Checkout rows use stable session IDs and checkout paths; associated windows use
+  explicit window metadata, never shell cwd or branch names. Open windows lazily,
   revalidate containment before opening, and never destroy content on checkout removal.
-  Render checkouts and agent panes as direct workspace children, independent of
+  Render checkouts and agent panes as direct session children, independent of
   reported roots. Checkout labels show only the directory basename; preserve full
   paths in row identities and click targets, including duplicate basenames.
   Keep window-status priority aggregation separate.
 - Tree rows and click targets use stable session/window IDs, not rendered indexes
-  or names. Prefer attention over working over finished when agents share a tab.
+  or names. Prefer attention over working over finished when agents share a window.
 - Pi state reports must be serialized and best-effort so a missing workmux command
   or closed pane does not block the agent. Use blocking UI prompt and final
   settlement events, not low-level run-end events. Sanitize terminal payloads;
   neither report state nor emit escapes in non-interactive/RPC modes.
 - Pi reload is opt-in and fixed to `/reload`. Recheck readiness in Pi, discard
   expired requests, and require a matching runtime acknowledgment for `Applied`.
-- Insert team tabs after the caller without switching tabs or modifying the
+- Insert team windows after the caller without switching windows or modifying the
   caller's focus, panes, or layout. Let tmux handle insertion and renumbering.
-  On setup failure, roll back the new tab only if its remaining panes are
+  On setup failure, roll back the new window only if its remaining panes are
   still owned. Plain team panes close on exit; managed worker panes must
   remain available for reset. `team kill` invokes one native `kill-window`
   with the current pane ID or an explicit stable window ID. Require a window
   ID when selecting a server explicitly or running outside tmux. Do not check
-  team/workspace metadata or signal processes separately. `team clear` must not
+  team/session metadata or signal processes separately. `team clear` must not
   stop processes.
-- Require a nonempty task name for a new team (tab title and default fresh
+- Require a nonempty task name for a new team (window name and default fresh
   lead Pi session name), and a nonempty phase name for a reset. Default
   teammate Pi session names to `NAME-teammate1` and `NAME-teammate2` using
   the task name for new plain teams and the phase name for reset. Leave the
-  tab title and lead unchanged on reset. Forward caller-supplied new
+  window name and lead unchanged on reset. Forward caller-supplied new
   arguments only to the lead and reset arguments only to both workers.
   Respect an explicit Pi name and do not inject a default when Pi arguments
-  can reopen a session. Treat Pi's `--` as the end of its options.
+  can reopen a Pi session. Treat Pi's `--` as the end of its options.
 - An explicit project profile runs trusted `.workmux/config.toml` shell code
   in the saved project directory. Profile creation launches only the lead;
   the first reset starts the reserved workers. Do not read project profiles
@@ -152,7 +156,7 @@
   commands must forward their arguments for naming and per-run Pi options.
 - After setup, wait a bounded time for the matching interactive lead
   registration and emit one JSON object with `window_id`, `lead_pane_id`,
-  and `lead_pid`. On registration failure, leave the tab alone, emit a null
+  and `lead_pid`. On registration failure, leave the window alone, emit a null
   `lead_pid`, and exit nonzero with diagnostics on stderr. This registration
   does not validate message readiness or delivery. Keep status read-only:
   allow a stable window ID, and keep status JSON limited to the teammate pair

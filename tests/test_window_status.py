@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import ActivitySnapshot, Tab, Tmux, WorkmuxError
+from workmux.core import ActivitySnapshot, Window, Tmux, WorkmuxError
 from workmux.status import INDICATOR_OPTION, WindowIndicators
 
 
@@ -31,9 +31,9 @@ class ActivitySnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.publisher, "%2")
         self.assertEqual(snapshot.indicators, {("$0", "@0"): "old", ("$0", "@1"): "",
                                                 ("$0", "@2"): ""})
-        self.assertEqual(snapshot.tabs, [Tab("$0", "@0", 1, "work", "attention", "%4", agents=(
-            Tab("$0", "@0", 1, "work", "attention", "%4"),
-            Tab("$0", "@0", 1, "name\twith tab", "working", "%3")))])
+        self.assertEqual(snapshot.windows, [Window("$0", "@0", 1, "work", "attention", "%4", agents=(
+            Window("$0", "@0", 1, "work", "attention", "%4"),
+            Window("$0", "@0", 1, "name\twith tab", "working", "%3")))])
 
     def test_empty_server_and_unmanaged_sidebars_have_no_publisher(self):
         for output in ("", row("%0", sidebar="1", managed="0")):
@@ -46,14 +46,14 @@ class ActivitySnapshotTests(unittest.TestCase):
         with patch.object(Tmux, "run", return_value=row("%0", report='{"state":"working"}',
                                                         name="name\twith tab")):
             snapshot = Tmux().activity_snapshot()
-        self.assertEqual(snapshot.tabs[0].name, "name\twith tab")
+        self.assertEqual(snapshot.windows[0].name, "name\twith tab")
 
 
 class WindowIndicatorTests(unittest.TestCase):
     def snapshot(self, states, *, publisher="%1", values=None):
-        tabs = [Tab(session, window, index, "name", state)
+        windows = [Window(session, window, index, "name", state)
                 for index, ((session, window), state) in enumerate(states.items())]
-        return ActivitySnapshot(tabs, publisher, values if values is not None else
+        return ActivitySnapshot(windows, publisher, values if values is not None else
                                 {key: "" for key in states})
 
     def test_only_one_publisher_writes_across_many_sidebars(self):
@@ -128,7 +128,7 @@ class WindowIndicatorTests(unittest.TestCase):
         indicators.publish(tmux)
         self.assertEqual(indicators.values[("$0", "@0")], "♥")
         batch = tmux.run.call_args.kwargs["input"]
-        self.assertIn("@workspace-sidebar", batch)
+        self.assertIn("@workmux-sidebar", batch)
         self.assertIn("@workmux", batch)
         self.assertIn("pane_dead", batch)
 

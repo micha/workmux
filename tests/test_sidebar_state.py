@@ -11,21 +11,41 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from workmux.core import Tmux
+from workmux.core import ActivitySnapshot, Session, Tmux, Window
 from workmux.git_status import GitStatus
 from workmux.sidebar_state import SidebarSnapshot, SidebarState, _decode, _encode
 
 
 class SnapshotEncodingTests(unittest.TestCase):
-    def test_branch_metadata_is_compatible_with_older_sidebars(self):
-        snapshot = SidebarSnapshot(git_statuses={
-            "$1": GitStatus(("dirty",), "main"), "/checkout": GitStatus(("clean",)), "$2": None,
-        })
+    def test_current_schema_round_trips_sessions_windows_and_git_status(self):
+        agent = Window("$1", "@2", 1, "build", "working", "%3", ("/project",), "agent", 0)
+        snapshot = SidebarSnapshot(
+            sessions=[Session("$1", "project", "/project", 2)],
+            activity=ActivitySnapshot([Window("$1", "@2", 1, "build", "working", agents=(agent,))],
+                                      "%4", {("$1", "@2"): "♥"}),
+            checkout_windows={("$1", "/project/checkout"): "@5"},
+            checkouts={"$1": ("/project/checkout",)},
+            git_statuses={"$1": GitStatus(("dirty",), "main"),
+                          "/project/checkout": GitStatus(("clean",)), "$2": None},
+            previous_sessions={"$1": "$2"},
+        )
         data = json.loads(_encode(snapshot))
-        self.assertEqual(data["git_states"], {"$1": ["dirty"], "/checkout": ["clean"], "$2": None})
-        self.assertEqual(data.pop("git_branches"), {"$1": "main"})
-        self.assertEqual(_decode(json.dumps(data)).git_statuses,
-                         {"$1": GitStatus(("dirty",)), "/checkout": GitStatus(("clean",)), "$2": None})
+        self.assertEqual(data["sessions"], [{"id": "$1", "name": "project", "directory": "/project",
+                                            "checkout_max_depth": 2}])
+        self.assertEqual(data["windows"][0]["agents"][0]["pane"], "%3")
+        self.assertEqual(data["git_statuses"], {
+            "$1": {"states": ["dirty"], "head": "main"},
+            "/project/checkout": {"states": ["clean"], "head": None}, "$2": None,
+        })
+        self.assertEqual(_decode(json.dumps(data)), snapshot)
+        self.assertEqual(set(data), {"sessions", "windows", "publisher", "indicators", "checkout_windows",
+                                    "checkouts", "git_statuses", "previous_sessions"})
+
+    def test_current_schema_requires_complete_fields(self):
+        data = json.loads(_encode(SidebarSnapshot()))
+        for field in ("sessions", "windows", "git_statuses", "previous_sessions"):
+            with self.subTest(field=field), self.assertRaises(KeyError):
+                _decode(json.dumps({key: value for key, value in data.items() if key != field}))
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is required for integration tests")
@@ -46,7 +66,7 @@ class SidebarSnapshotTests(unittest.TestCase):
         second = self.tmux.run("new-session", "-ds", "alpha", "-P", "-F", "#{session_id}", "sleep 60")
         for session in (first, second):
             self.tmux.run("set-option", "-t", session, "@workmux", "1")
-            self.tmux.run("set-option", "-t", session, "@workspace-dir", str(self.path))
+            self.tmux.run("set-option", "-t", session, "@workmux-dir", str(self.path))
         self.tmux.run("set-option", "-t", second, "@workmux-checkout-max-depth", "0")
         window = self.tmux.run("display-message", "-p", "-t", first + ":", "#{window_id}")
         self.tmux.run("link-window", "-ds", first + ":", "-t", second + ":")
@@ -56,24 +76,24 @@ class SidebarSnapshotTests(unittest.TestCase):
         self.tmux.run("set-option", "-w", "-t", window, "pane-border-status", "bottom", ";",
                       "set-option", "-w", "-t", window, "pane-border-format", " [#{session_name}] ")
         pane = self.tmux.run("split-window", "-hd", "-t", window, "-P", "-F", "#{pane_id}", "sleep 60")
-        self.tmux.run("set-option", "-p", "-t", pane, "@workspace-sidebar", "1")
+        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-sidebar", "1")
         with patch.object(self.tmux, "run", wraps=self.tmux.run) as run:
             snapshot = self.tmux.sidebar_snapshot()
         run.assert_called_once()
-        self.assertEqual(snapshot.workspaces, self.tmux.workspaces())
-        self.assertEqual([workspace.name for workspace in snapshot.workspaces], ["alpha", "beta"])
-        self.assertEqual(snapshot.workspaces[0].checkout_max_depth, 0)
+        self.assertEqual(snapshot.sessions, self.tmux.sessions())
+        self.assertEqual([session.name for session in snapshot.sessions], ["alpha", "beta"])
+        self.assertEqual(snapshot.sessions[0].checkout_max_depth, 0)
         self.assertEqual(snapshot.activity, self.tmux.activity_snapshot())
         self.assertEqual(snapshot.activity.publisher, pane)
-        self.assertEqual({(tab.session, tab.id, tab.state, tab.agents[0].title) for tab in snapshot.activity.tabs},
+        self.assertEqual({(window.session, window.id, window.state, window.agents[0].title) for window in snapshot.activity.windows},
                          {(first, window, "working", "[beta]"), (second, window, "working", "[alpha]")})
-        self.assertEqual(snapshot.checkout_windows, self.tmux.checkout_tabs())
+        self.assertEqual(snapshot.checkout_windows, self.tmux.checkout_windows())
         self.assertEqual(snapshot.checkout_windows, {(first, directory): window, (second, directory): window})
 
     def managed(self, tmux, name, directory):
         session = tmux.run("new-session", "-ds", name, "-P", "-F", "#{session_id}", "sleep 60")
         tmux.run("set-option", "-t", session, "@workmux", "1")
-        tmux.run("set-option", "-t", session, "@workspace-dir", str(directory))
+        tmux.run("set-option", "-t", session, "@workmux-dir", str(directory))
         return session
 
     def state(self, tmux):
@@ -82,7 +102,7 @@ class SidebarSnapshotTests(unittest.TestCase):
         return state
 
     def test_shared_tmux_and_git_polls_handoff_and_socket_isolation(self):
-        directory = self.path / "workspace"
+        directory = self.path / "session"
         checkout = directory / "checkout"
         checkout.mkdir(parents=True)
         first = self.managed(self.tmux, "first", directory)
@@ -119,7 +139,7 @@ class SidebarSnapshotTests(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(snapshot.git_statuses, expected)
-            self.assertEqual(snapshot.activity.tabs[0].agents[0].roots, (str(directory),))
+            self.assertEqual(snapshot.activity.windows[0].agents[0].roots, (str(directory),))
             self.assertEqual(snapshot.checkouts, {first: (str(checkout),), second: (str(checkout),)})
             self.assertEqual(snapshot.checkout_windows, {(first, str(checkout)): window})
             scan.assert_called_once()
@@ -127,11 +147,11 @@ class SidebarSnapshotTests(unittest.TestCase):
                                   [(str(directory),), (str(checkout),)])
 
             # One file/lease per server, not per sidebar or original selector.
-            self.assertEqual([item.name for item in isolated.snapshot().workspaces], ["unrelated"])
+            self.assertEqual([item.name for item in isolated.snapshot().sessions], ["unrelated"])
             leader.close()
             self.tmux.run("rename-session", "-t", first, "chosen")
             new_snapshot = follower.snapshot()
-            self.assertEqual([item.name for item in new_snapshot.workspaces], ["chosen", "second"])
+            self.assertEqual([item.name for item in new_snapshot.sessions], ["chosen", "second"])
             self.assertIs(tmux_poll.call_args.args[0], follower.tmux)
             # The new producer presents fresh tmux state while its async Git
             # and checkout caches warm up. A cold cache never removes a window.
@@ -153,24 +173,24 @@ class SidebarSnapshotTests(unittest.TestCase):
 
     def test_crashed_producer_releases_lease_and_orphans_are_reaped(self):
         session = self.managed(self.tmux, "before", self.path)
-        self.tmux.run("set-option", "-u", "-t", session, "@workspace-dir")
+        self.tmux.run("set-option", "-u", "-t", session, "@workmux-dir")
         subprocess.run([sys.executable, "-c", """
 import os, sys
 from workmux.core import Tmux
 from workmux.sidebar_state import SidebarState
 
 state = SidebarState(Tmux(socket=sys.argv[1]))
-assert state.snapshot().workspaces[0].name == 'before'
+assert state.snapshot().sessions[0].name == 'before'
 os._exit(0)  # No state.close() on unexpected process termination.
 """, self.tmux.socket], check=True, timeout=5)
-        cache = self.path / f"workmux-sidebar-v1-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v2-{os.getuid()}"
         [orphan_lock] = list(cache.glob("*.lock"))
         orphan_data = orphan_lock.with_suffix(".json")
         self.assertTrue(orphan_data.is_file())
 
         follower = self.state(self.tmux)
         self.tmux.run("rename-session", "-t", session, "after")
-        self.assertEqual([item.name for item in follower.snapshot().workspaces], ["after"])
+        self.assertEqual([item.name for item in follower.snapshot().sessions], ["after"])
         # Old mtimes alone are not enough to remove a still-held lease.
         for path in (orphan_lock, orphan_data):
             os.utime(path, (1, 1))
@@ -194,7 +214,7 @@ os._exit(0)  # No state.close() on unexpected process termination.
         self.assertFalse(any(path.exists() for path in (orphan_lock, orphan_data, temporary)))
 
     def test_non_private_cache_falls_back_without_changing_it(self):
-        cache = self.path / f"workmux-sidebar-v1-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v2-{os.getuid()}"
         target = self.path / "keep"
         target.mkdir()
         cache.symlink_to(target)
@@ -202,13 +222,13 @@ os._exit(0)  # No state.close() on unexpected process termination.
         self.tmux.run("set-option", "-t", session, "@workmux-checkout-max-depth", "0")
         state = self.state(self.tmux)
         self.assertIsNone(state.shared)
-        self.assertEqual([item.name for item in state.snapshot().workspaces], ["local"])
+        self.assertEqual([item.name for item in state.snapshot().sessions], ["local"])
         self.assertEqual(list(target.iterdir()), [])
 
     def test_snapshot_is_empty_with_no_server(self):
         snapshot = self.tmux.sidebar_snapshot()
-        self.assertEqual(snapshot.workspaces, [])
-        self.assertEqual(snapshot.activity.tabs, [])
+        self.assertEqual(snapshot.sessions, [])
+        self.assertEqual(snapshot.activity.windows, [])
         self.assertIsNone(snapshot.activity.publisher)
         self.assertEqual(snapshot.checkout_windows, {})
 

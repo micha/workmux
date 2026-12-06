@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import Tab, Workspace
+from workmux.core import Window, Session
 from workmux.git_status import GitStatus, GitStatusCache, POLL_INTERVAL, parse_status, probe_status
 from workmux.sidebar import draw_row, sidebar_rows
 
@@ -81,29 +81,29 @@ class GitStatusTests(unittest.TestCase):
     def test_cache_is_nonblocking_deduplicates_and_polls(self):
         first, second, third = Future(), Future(), Future()
         main = GitStatus(("dirty", "ahead"), "main")
-        workspaces = [Workspace("$1", "one", "", "/repo"),
-                      Workspace("$2", "two", "", "/repo"),
-                      Workspace("$3", "empty", "", "")]
+        sessions = [Session("$1", "one", "/repo"),
+                      Session("$2", "two", "/repo"),
+                      Session("$3", "empty", "")]
         with patch("workmux.git_status.ThreadPoolExecutor") as executor, \
                 patch("workmux.git_status.time.monotonic", return_value=0) as clock:
             executor.return_value.submit.side_effect = [first, second, third]
             cache = GitStatusCache()
-            self.assertEqual(cache.snapshot(workspaces), {"$1": None, "$2": None, "$3": None})
-            cache.snapshot(workspaces)  # An unfinished probe never blocks or gets resubmitted.
+            self.assertEqual(cache.snapshot(sessions), {"$1": None, "$2": None, "$3": None})
+            cache.snapshot(sessions)  # An unfinished probe never blocks or gets resubmitted.
             self.assertEqual(executor.return_value.submit.call_count, 1)
             first.set_result(main)
-            self.assertEqual(cache.snapshot(workspaces)["$2"], main)
+            self.assertEqual(cache.snapshot(sessions)["$2"], main)
             clock.return_value = POLL_INTERVAL
-            self.assertEqual(cache.snapshot(workspaces)["$1"], main)
+            self.assertEqual(cache.snapshot(sessions)["$1"], main)
             self.assertEqual(executor.return_value.submit.call_count, 2)
-            self.assertEqual(cache.snapshot(workspaces)["$1"], main)
+            self.assertEqual(cache.snapshot(sessions)["$1"], main)
             updated = GitStatus(main.states, "fix/npe")
             second.set_result(updated)
-            self.assertEqual(cache.snapshot(workspaces)["$1"], updated)
+            self.assertEqual(cache.snapshot(sessions)["$1"], updated)
             clock.return_value += POLL_INTERVAL
-            self.assertEqual(cache.snapshot(workspaces)["$1"], updated)
+            self.assertEqual(cache.snapshot(sessions)["$1"], updated)
             third.set_result(None)
-            self.assertIsNone(cache.snapshot(workspaces)["$1"])
+            self.assertIsNone(cache.snapshot(sessions)["$1"])
             cache.snapshot([])
             self.assertEqual(cache.entries, {})
             cache.close()
@@ -114,8 +114,8 @@ class GitStatusTests(unittest.TestCase):
         with patch("workmux.git_status.ThreadPoolExecutor") as executor:
             executor.return_value.submit.side_effect = [old, new]
             cache = GitStatusCache()
-            cache.snapshot([Workspace("$1", "one", "", "/old")])
-            self.assertEqual(cache.snapshot([Workspace("$1", "renamed", "", "/new")]), {"$1": None})
+            cache.snapshot([Session("$1", "one", "/old")])
+            self.assertEqual(cache.snapshot([Session("$1", "renamed", "/new")]), {"$1": None})
             self.assertTrue(old.cancelled())
             cache.close()
 
@@ -197,19 +197,19 @@ class GitRepositoryTests(unittest.TestCase):
 
 class GitSidebarTests(unittest.TestCase):
     def test_status_preserves_labels_and_stable_identity(self):
-        workspace = Workspace("$1", "repo", "", "/repo")
-        tabs = [Tab("$1", "@2", 2, "build", "working")]
-        original = sidebar_rows([workspace], tabs)
+        session = Session("$1", "repo", "/repo")
+        windows = [Window("$1", "@2", 2, "build", "working")]
+        original = sidebar_rows([session], windows)
         status = GitStatus(("dirty", "ahead"), "fix/npe")
-        rows = sidebar_rows([workspace], tabs, {"$1": status})
+        rows = sidebar_rows([session], windows, {"$1": status})
         self.assertEqual(rows[0].text, "1:repo")
         self.assertEqual(rows[0].git_status, status)
         self.assertEqual(rows[0].key, original[0].key)
         self.assertEqual(rows[1], original[1])
-        self.assertEqual(sidebar_rows([workspace], tabs, {"$1": None}), original)
+        self.assertEqual(sidebar_rows([session], windows, {"$1": None}), original)
 
     def test_one_undimmed_gutter_symbol_combines_health_and_divergence(self):
-        workspace = Workspace("$1", "~↑↓↕界e\u0301", "", "/repo")
+        session = Session("$1", "~↑↓↕界e\u0301", "/repo")
         colors = {"git-conflict": 256, "git-dirty": 512, "git-clean": 1024}
         attribute = curses.A_REVERSE | curses.A_DIM
         for health, color in [((), 1024), (("dirty",), 512), (("conflict",), 256),
@@ -221,7 +221,7 @@ class GitSidebarTests(unittest.TestCase):
                         continue  # Clean and in sync is tested separately.
                     screen = Mock()
                     screen.getmaxyx.return_value = (20, 80)
-                    row = sidebar_rows([workspace], [], {"$1": GitStatus(health + divergence)})[0]
+                    row = sidebar_rows([session], [], {"$1": GitStatus(health + divergence)})[0]
                     draw_row(screen, 2, row, attribute, colors)
                     self.assertEqual([call.args for call in screen.addstr.call_args_list], [
                         (2, 0, f"{symbol} 1:~↑↓↕界e\u0301", attribute),
@@ -229,20 +229,20 @@ class GitSidebarTests(unittest.TestCase):
                     ])
 
     def test_no_symbol_for_clean_in_sync_or_unavailable(self):
-        workspace = Workspace("$1", "repo", "", "/repo")
+        session = Session("$1", "repo", "/repo")
         for status in (GitStatus(("clean",)), None):
             with self.subTest(status=status):
                 screen = Mock()
                 screen.getmaxyx.return_value = (20, 80)
-                row = sidebar_rows([workspace], [], {"$1": status})[0]
+                row = sidebar_rows([session], [], {"$1": status})[0]
                 draw_row(screen, 2, row, curses.A_BOLD, {"git-clean": 256})
                 screen.addstr.assert_called_once_with(2, 0, "  1:repo", curses.A_BOLD)
 
     def test_checkout_symbol_stays_bright_without_color_in_a_narrow_sidebar(self):
         screen = Mock()
         screen.getmaxyx.return_value = (20, 4)
-        workspace = Workspace("$1", "job", "", "/job")
-        row = sidebar_rows([workspace], [], {"/job/repo": GitStatus(("dirty", "ahead"), "fix/npe")},
+        session = Session("$1", "job", "/job")
+        row = sidebar_rows([session], [], {"/job/repo": GitStatus(("dirty", "ahead"), "fix/npe")},
                            {"$1": ("/job/repo",)})[1]
         draw_row(screen, 2, row, curses.A_DIM, {})
         self.assertEqual([call.args for call in screen.addstr.call_args_list], [

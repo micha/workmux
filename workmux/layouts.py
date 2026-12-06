@@ -242,14 +242,14 @@ def content_layout(preset: str, panes: list[str], width: int, height: int, x: in
     return node(width, height, x, y, "v", children)
 
 
-def workspace_layout(preset: str, sidebar: str, panes: list[str], width: int, height: int,
+def window_layout(preset: str, sidebar: str, panes: list[str], width: int, height: int,
                      sidebar_width: int, main_width: str = "80", main_height: str = "24") -> Cell:
     if sidebar_width < 2:
         raise ValueError("The sidebar needs at least two columns.")
     if preset not in LAYOUTS:
         raise ValueError(f"Unknown layout: {preset}")
     if not panes or sidebar in panes or len(set(panes)) != len(panes):
-        raise ValueError("A workspace layout needs one sidebar and distinct content panes.")
+        raise ValueError("A window layout needs one sidebar and distinct content panes.")
     content = content_layout(preset, panes, width - sidebar_width - 1, height, sidebar_width + 1, 0,
                              main_width, main_height)
     return Cell(width, height, 0, 0, axis="h", children=(Cell(sidebar_width, height, 0, 0, sidebar), content))

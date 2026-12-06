@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "workmux"
 version = "0.2.2"
-description = "Workspace sidebar and content-only tiling for tmux"
+description = "Session sidebar and content-only tiling for tmux"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

@@ -1,4 +1,4 @@
-"""Read-only, bounded discovery of checkouts beneath a workspace directory."""
+"""Read-only, bounded discovery of checkouts beneath a session directory."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from .core import Workspace
+from .core import Session
 
 
 POLL_INTERVAL = 5.0
@@ -74,7 +74,7 @@ def discover_checkouts(directory: str, max_depth: int | None = None) -> tuple[st
 
     def add(path):
         # Never follow a discovered directory symlink, including a symlink in
-        # an ancestor of a registered worktree. User-selected workspace roots
+        # an ancestor of a registered worktree. User-selected session roots
         # themselves may be symlinks and have already been resolved.
         if path in found or any(char in path for char in "\t\r\n") or not contains(root, path, strict=True):
             return
@@ -153,18 +153,18 @@ class _Entry:
 
 
 class CheckoutCache:
-    """Discover off the UI thread, deduplicating workspaces with the same path."""
+    """Discover off the UI thread, deduplicating sessions with the same path."""
 
     def __init__(self):
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="workmux-checkouts")
         self.entries: dict[tuple[str, int], _Entry] = {}
 
-    def snapshot(self, workspaces: list[Workspace]) -> dict[str, tuple[str, ...]]:
+    def snapshot(self, sessions: list[Session]) -> dict[str, tuple[str, ...]]:
         now = time.monotonic()
-        keys = {workspace.id: (workspace.directory,
-                              MAX_DEPTH if workspace.checkout_max_depth is None
-                              else workspace.checkout_max_depth)
-                for workspace in workspaces if workspace.directory and workspace.checkout_max_depth != 0}
+        keys = {session.id: (session.directory,
+                            MAX_DEPTH if session.checkout_max_depth is None
+                            else session.checkout_max_depth)
+                for session in sessions if session.directory and session.checkout_max_depth != 0}
         paths = set(keys.values())
         for key in self.entries.keys() - paths:
             self.entries.pop(key).future.cancel()
@@ -179,8 +179,8 @@ class CheckoutCache:
                 if now >= entry.next_poll:
                     entry.next_poll = now + POLL_INTERVAL
                     entry.future = self.executor.submit(discover_checkouts, directory, depth)
-        return {workspace.id: self.entries[keys[workspace.id]].paths
-                if workspace.id in keys else () for workspace in workspaces}
+        return {session.id: self.entries[keys[session.id]].paths
+                if session.id in keys else () for session in sessions}
 
     def close(self) -> None:
         self.executor.shutdown(wait=False, cancel_futures=True)

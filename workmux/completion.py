@@ -44,17 +44,17 @@ def _live(lookup):
 
 
 @_live
-def workspaces(tmux):
+def sessions(tmux):
     names: dict[str, set[str]] = {}
-    for workspace in tmux.workspaces():
-        for name in (workspace.id, workspace.name, workspace.label):
-            names.setdefault(name, set()).add(workspace.id)
+    for session in tmux.sessions():
+        for name in (session.id, session.name):
+            names.setdefault(name, set()).add(session.id)
     return (name for name, ids in names.items() if len(ids) == 1)
 
 
 @_live
-def workspace_indexes(tmux):
-    return map(str, range(1, len(tmux.workspaces()) + 1))
+def session_indexes(tmux):
+    return map(str, range(1, len(tmux.sessions()) + 1))
 
 
 @_live

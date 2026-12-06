@@ -9,7 +9,7 @@ behavior, role names, and JSON keys below describe the original interface.
 
 ## Goal
 
-Keep a master's Pi and two worker panes in the same workmux tab while the
+Keep a master's Pi and two worker panes in the same workmux window while the
 master explicitly replaces the workers between phases. For example, workers
 can read the project and write only `spec/` during design, then start fresh,
 read the agreed spec, and write only `src/` during implementation. The spec on
@@ -22,7 +22,7 @@ allowed directories. This is a workflow guardrail, not a security boundary.
 - **Workmux** owns opted-in worker launches and resets, not the design or
   implementation workflow. Keep the sidebar, master process, pane IDs, and
   layout intact. Refuse to overwrite a missing, moved, or repurposed worker
-  pane. Use an explicit opt-in at `team new` when creating a dedicated tab;
+  pane. Use an explicit opt-in at `team new` when creating a dedicated window;
   don't adopt existing teams.
 - **The project profile** is a trusted shell command. Save the absolute
   project directory at team creation and use it for every launch. Provide the
@@ -59,9 +59,9 @@ workmux team status --json
 ```
 
 - `team new`: `--profile` selects the master command and opts in to managed
-  workers. Insert a detached tab after the calling tab, reserve the worker
-  panes, and launch only the master before selecting the new tab. On setup
-  failure, leave the caller intact and remove the new tab only if its remaining
+  workers. Insert a detached window after the calling window, reserve the worker
+  panes, and launch only the master before selecting the new window. On setup
+  failure, leave the caller intact and remove the new window only if its remaining
   panes are still owned. An optional wait for master registration does not roll
   back a created team. Plain `team new` starts an unmanaged team.
 - `team reset`: the master invokes this through Pi's `bash` tool. Resolve the
@@ -142,7 +142,7 @@ pane output.
   dependencies. No sidebar team entry, automatic restart, or phase engine.
 - Extend the Node tests for `workmux/resources/pi-notify.ts`: startup-only
   registration, expected ID guard, and unchanged notification/activity/reload
-  behavior. Extend private tmux integration and completion tests: dedicated tab
+  behavior. Extend private tmux integration and completion tests: dedicated window
   insertion, rollback and teardown; literal profile arguments and project
   paths; successful in-place reset after reordering; partial startup and retry;
   stale registration; concurrent reset; interrupted reset with no usable pair;

@@ -1,4 +1,4 @@
-"""Optional, local-only Git status checks for workspaces and checkouts."""
+"""Optional, local-only Git status checks for sessions and checkouts."""
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -6,7 +6,7 @@ import re
 import subprocess
 import time
 
-from .core import Workspace
+from .core import Session
 
 
 POLL_INTERVAL = 2.0
@@ -82,16 +82,16 @@ class _Entry:
 
 
 class GitStatusCache:
-    """Poll off the UI thread, sharing checks for identical workspace paths."""
+    """Poll off the UI thread, sharing checks for identical session paths."""
 
     def __init__(self):
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="workmux-git")
         self.entries: dict[str, _Entry] = {}
 
-    def snapshot(self, workspaces: list[Workspace],
+    def snapshot(self, sessions: list[Session],
                  checkout_directories: tuple[str, ...] = ()) -> dict[str, GitStatus | None]:
         now = time.monotonic()
-        directories = {workspace.directory for workspace in workspaces if workspace.directory}
+        directories = {session.directory for session in sessions if session.directory}
         directories.update(checkout_directories)
         for directory in self.entries.keys() - directories:
             self.entries.pop(directory).future.cancel()
@@ -105,8 +105,8 @@ class GitStatusCache:
                 if now >= entry.next_poll:
                     entry.next_poll = now + POLL_INTERVAL
                     entry.future = self.executor.submit(probe_status, directory)
-        snapshot = {workspace.id: self.entries[workspace.directory].state
-                    if workspace.directory in self.entries else None for workspace in workspaces}
+        snapshot = {session.id: self.entries[session.directory].state
+                    if session.directory in self.entries else None for session in sessions}
         snapshot.update((directory, self.entries[directory].state) for directory in checkout_directories)
         return snapshot
 

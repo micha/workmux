@@ -1,5 +1,5 @@
 {
-  description = "Workspace sidebar and content-only tiling for tmux";
+  description = "Session sidebar and content-only tiling for tmux";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

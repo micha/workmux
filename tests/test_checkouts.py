@@ -1,4 +1,4 @@
-"""Generic container discovery, cached checks, and flat workspace sidebar children."""
+"""Generic container discovery, cached checks, and flat session sidebar children."""
 
 from concurrent.futures import Future
 import os
@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from workmux.checkouts import (CheckoutCache, POLL_INTERVAL, checkout_root, contains,
                               discover_checkouts, worktree_paths)
-from workmux.core import Tab, Workspace
+from workmux.core import Window, Session
 from workmux.git_status import GitStatus, GitStatusCache
 from workmux.sidebar import sidebar_rows
 
@@ -39,21 +39,21 @@ class CheckoutTests(unittest.TestCase):
 
     def test_cache_nonblocking_deduplicated_and_removed_paths_cancelled(self):
         first, second, third = Future(), Future(), Future()
-        workspaces = [Workspace('$1', 'one', '', '/job'), Workspace('$2', 'two', '', '/job')]
+        sessions = [Session('$1', 'one', '/job'), Session('$2', 'two', '/job')]
         with patch('workmux.checkouts.ThreadPoolExecutor') as executor, \
                 patch('workmux.checkouts.time.monotonic', return_value=0) as clock:
             executor.return_value.submit.side_effect = [first, second, third]
             cache = CheckoutCache()
-            self.assertEqual(cache.snapshot(workspaces), {'$1': (), '$2': ()})
-            cache.snapshot(workspaces)
+            self.assertEqual(cache.snapshot(sessions), {'$1': (), '$2': ()})
+            cache.snapshot(sessions)
             self.assertEqual(executor.return_value.submit.call_count, 1)
             first.set_result(('/job/repo',))
-            self.assertEqual(cache.snapshot(workspaces)['$2'], ('/job/repo',))
+            self.assertEqual(cache.snapshot(sessions)['$2'], ('/job/repo',))
             clock.return_value = POLL_INTERVAL
-            self.assertEqual(cache.snapshot(workspaces)['$1'], ('/job/repo',))
+            self.assertEqual(cache.snapshot(sessions)['$1'], ('/job/repo',))
             second.set_result(())
-            self.assertEqual(cache.snapshot(workspaces)['$1'], ())
-            cache.snapshot([Workspace('$1', 'renamed', '', '/other')])
+            self.assertEqual(cache.snapshot(sessions)['$1'], ())
+            cache.snapshot([Session('$1', 'renamed', '/other')])
             cache.snapshot([])
             self.assertTrue(third.cancelled())
             cache.close()
@@ -64,40 +64,40 @@ class CheckoutTests(unittest.TestCase):
         with patch('workmux.checkouts.ThreadPoolExecutor') as executor:
             executor.return_value.submit.side_effect = [first, changed, other]
             cache = CheckoutCache()
-            workspaces = [Workspace('$1', 'one', '', '/job', 2),
-                          Workspace('$2', 'two', '', '/job', 2)]
-            cache.snapshot(workspaces)
+            sessions = [Session('$1', 'one', '/job', 2),
+                          Session('$2', 'two', '/job', 2)]
+            cache.snapshot(sessions)
             executor.return_value.submit.assert_called_once_with(discover_checkouts, '/job', 2)
-            updated = [Workspace('$1', 'one', '', '/job', 3),
-                       Workspace('$2', 'two', '', '/job', 3)]
+            updated = [Session('$1', 'one', '/job', 3),
+                       Session('$2', 'two', '/job', 3)]
             self.assertEqual(cache.snapshot(updated), {'$1': (), '$2': ()})
             self.assertTrue(first.cancelled())
             executor.return_value.submit.assert_called_with(discover_checkouts, '/job', 3)
             changed.set_result(('/job/repo',))
             self.assertEqual(cache.snapshot(updated), {'$1': ('/job/repo',), '$2': ('/job/repo',)})
-            cache.snapshot([updated[0], workspaces[1]])
+            cache.snapshot([updated[0], sessions[1]])
             self.assertEqual(executor.return_value.submit.call_count, 3)
             cache.close()
 
-    def test_git_checks_are_shared_by_checkout_paths_and_workspace_roots(self):
+    def test_git_checks_are_shared_by_checkout_paths_and_session_roots(self):
         first, second = Future(), Future()
         with patch('workmux.git_status.ThreadPoolExecutor') as executor:
             executor.return_value.submit.side_effect = [first, second]
             cache = GitStatusCache()
-            workspaces = [Workspace('$1', 'job', '', '/job/repo')]
+            sessions = [Session('$1', 'job', '/job/repo')]
             paths = ('/job/repo', '/job/other')
-            snapshot = cache.snapshot(workspaces, paths)
+            snapshot = cache.snapshot(sessions, paths)
             self.assertEqual(snapshot, {'$1': None, '/job/repo': None, '/job/other': None})
             self.assertEqual(executor.return_value.submit.call_count, 2)
             api = GitStatus(('dirty', 'ahead'), 'feat/login')
             ui = GitStatus(('dirty', 'ahead'), 'fix/npe')
             cache.entries['/job/repo'].future.set_result(api)
             cache.entries['/job/other'].future.set_result(ui)
-            snapshot = cache.snapshot(workspaces, paths)
+            snapshot = cache.snapshot(sessions, paths)
             self.assertEqual(snapshot['$1'], api)
             self.assertEqual(snapshot['/job/repo'], api)
             self.assertEqual(snapshot['/job/other'], ui)
-            cache.snapshot(workspaces)
+            cache.snapshot(sessions)
             self.assertEqual(set(cache.entries), {'/job/repo'})
             cache.close()
 
@@ -138,7 +138,7 @@ class CheckoutRepositoryTests(unittest.TestCase):
         self.git(main, 'worktree', 'remove', str(linked))
         self.assertEqual(discover_checkouts(str(self.job)), (str(other),))
 
-    def test_repository_workspace_registered_nested_worktrees_and_subdirectory(self):
+    def test_repository_session_registered_nested_worktrees_and_subdirectory(self):
         main = self.repo(self.job / 'repo')
         linked = main / '.worktrees' / 'feature'
         linked.parent.mkdir()
@@ -231,17 +231,17 @@ class CheckoutRepositoryTests(unittest.TestCase):
 
 class CheckoutSidebarTests(unittest.TestCase):
     def setUp(self):
-        self.workspace = Workspace('$1', 'job', '', '/job')
+        self.session = Session('$1', 'job', '/job')
         self.paths = ('/job/worktrees/owner/api', '/job/worktrees/owner/ui')
         self.checkouts = {'$1': self.paths}
 
     def test_checkouts_and_agents_are_siblings_with_basename_checkout_labels(self):
         api, ui = self.paths
-        tabs = [Tab('$1', '@1', 1, 'coordinate', 'working', '%1', ('/job',)),
-                Tab('$1', '@2', 2, 'implement', 'working', '%2', (api + '/src',)),
-                Tab('$1', '@3', 3, 'review', 'attention', '%3', (ui,))]
+        windows = [Window('$1', '@1', 1, 'coordinate', 'working', '%1', ('/job',)),
+                Window('$1', '@2', 2, 'implement', 'working', '%2', (api + '/src',)),
+                Window('$1', '@3', 3, 'review', 'attention', '%3', (ui,))]
         statuses = {api: GitStatus(('dirty', 'ahead'), 'feat/login'), ui: GitStatus(('clean',))}
-        rows = sidebar_rows([self.workspace], tabs, statuses, self.checkouts, {('$1', api): '@7'})
+        rows = sidebar_rows([self.session], windows, statuses, self.checkouts, {('$1', api): '@7'})
         self.assertEqual([row.text for row in rows], [
             '1:job', '├ ⎇ api', '├ ⎇ ui', '├ ✦ 1:coordinate',
             '├ ✦ 2:implement', '└ ✦ 3:review'])
@@ -251,37 +251,37 @@ class CheckoutSidebarTests(unittest.TestCase):
         self.assertEqual(rows[1].key, ('$1', 'checkout:' + api))
         self.assertEqual(rows[1].window, '@7')
         self.assertEqual(rows[4].key, ('$1', '%2'))
-        changed = sidebar_rows([self.workspace], tabs, {}, self.checkouts, {('$1', api): '@8'})
+        changed = sidebar_rows([self.session], windows, {}, self.checkouts, {('$1', api): '@8'})
         self.assertEqual(rows[1].key, changed[1].key)
 
-    def test_mixed_unknown_and_external_roots_stay_at_workspace_level(self):
+    def test_mixed_unknown_and_external_roots_stay_at_session_level(self):
         api, ui = self.paths
         for roots in ((), (None,), (api, None), (api, ui), ('/outside',),
                       (api + '-other',), ('relative',)):
             with self.subTest(roots=roots):
-                rows = sidebar_rows([self.workspace], [Tab('$1', '@2', 2, 'mixed', 'working', roots=roots)],
+                rows = sidebar_rows([self.session], [Window('$1', '@2', 2, 'mixed', 'working', roots=roots)],
                                     {}, self.checkouts)
                 self.assertEqual(rows[-1].text, '└ ✦ 2:mixed')
 
     def test_nested_checkout_does_not_indent_its_agent(self):
         api, ui = self.paths
         nested = api + '/nested'
-        tabs = [Tab('$1', '@2', 2, 'agent', 'working', roots=(nested, nested + '/src'))]
-        rows = sidebar_rows([self.workspace], tabs, {}, {'$1': (api, nested)})
+        windows = [Window('$1', '@2', 2, 'agent', 'working', roots=(nested, nested + '/src'))]
+        rows = sidebar_rows([self.session], windows, {}, {'$1': (api, nested)})
         self.assertEqual(rows[-1].text, '└ ✦ 2:agent')
         self.assertEqual(rows[-2].directory, nested)
 
     def test_duplicate_checkout_basenames_keep_distinct_paths_and_keys(self):
         paths = ('/job/one/repo', '/job/two/repo')
-        rows = sidebar_rows([self.workspace], [], checkouts={'$1': paths},
+        rows = sidebar_rows([self.session], [], checkouts={'$1': paths},
                             checkout_windows={('$1', paths[0]): '@7', ('$1', paths[1]): '@8'})
         self.assertEqual([row.text for row in rows[1:]], ['├ ⎇ repo', '└ ⎇ repo'])
         self.assertEqual([row.directory for row in rows[1:]], list(paths))
         self.assertEqual([row.window for row in rows[1:]], ['@7', '@8'])
         self.assertEqual(len({row.key for row in rows}), 3)
 
-    def test_removed_checkout_does_not_hide_its_agent_tab(self):
-        tab = Tab('$1', '@2', 2, 'agent', 'working', roots=(self.paths[0],))
-        rows = sidebar_rows([self.workspace], [tab], {}, {})
+    def test_removed_checkout_does_not_hide_its_agent_window(self):
+        window = Window('$1', '@2', 2, 'agent', 'working', roots=(self.paths[0],))
+        rows = sidebar_rows([self.session], [window], {}, {})
         self.assertEqual(rows[-1].key, ('$1', '@2'))
         self.assertEqual(rows[-1].text, '└ ✦ 2:agent')

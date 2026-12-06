@@ -1,4 +1,4 @@
-"""Command-line entrypoint for workspace creation and tmux keybindings."""
+"""Command-line entrypoint for session creation and tmux keybindings."""
 
 import argparse
 import json
@@ -37,8 +37,8 @@ class _TeamArguments(argparse.Action):
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        description="Workspace sidebar and sidebar-aware tiling for tmux. A workspace is a managed tmux session; "
-                    "a tab is a tmux window. Stable IDs such as $3 (session), @12 (window), and %42 (pane) "
+        description="Session sidebar and sidebar-aware tiling for tmux. "
+                    "Stable IDs such as $3 (session), @12 (window), and %42 (pane) "
                     "identify targets only on the same running server. Quote literal session IDs (e.g. '$3').",
         epilog="Put --server or --socket before the command. If a command takes --pane and you select another "
                "server, pass a pane ID from that server instead of inheriting $TMUX_PANE. "
@@ -74,63 +74,63 @@ def parser() -> argparse.ArgumentParser:
             "--agent-dir", help="Override the harness's personal configuration directory",
         ).completer = completion.directories
 
-    workspace = commands.add_parser("workspace", help="Create and list workspaces")
-    actions = workspace.add_subparsers(dest="action", required=True)
+    session = commands.add_parser("session", help="Create and list sessions")
+    actions = session.add_subparsers(dest="action", required=True)
     new = actions.add_parser(
-        "new", help="Create a workspace with one tab and sidebar",
+        "new", help="Create a session with one window and sidebar",
         usage="%(prog)s [-h] [--dir DIR] [--attach] (--interactive | NAME)",
         description="Create a managed tmux session and print its session ID. Named creation requires an existing "
                     "directory and does not switch or attach a client unless --attach is used.",
     )
     creation = new.add_mutually_exclusive_group(required=True)
-    creation.add_argument("name", nargs="?", metavar="NAME", help="Workspace name")
+    creation.add_argument("name", nargs="?", metavar="NAME", help="Session name")
     creation.add_argument("--interactive", action="store_true",
-                          help="Prompt to open or create a workspace; can create its directory and switch "
+                          help="Prompt to open or create a session; can create its directory and switch "
                                "the attached client when run inside tmux")
     new.add_argument(
-        "--dir", default=".", help="Workspace directory (default: current directory; prompt default in interactive mode)",
+        "--dir", default=".", help="Session directory (default: current directory; prompt default in interactive mode)",
     ).completer = completion.directories
-    new.add_argument("--attach", action="store_true", help="Attach after creating the workspace (outside tmux only)")
+    new.add_argument("--attach", action="store_true", help="Attach after creating the session (outside tmux only)")
     listing = actions.add_parser(
-        "list", help="List managed workspaces in sidebar order",
-        description="List workspaces on the selected server in sidebar order, one tab-separated session ID, "
-                    "display label, and directory per line. Use IDs with workmux workspace select.",
+        "list", help="List managed sessions in sidebar order",
+        description="List sessions on the selected server in sidebar order, one tab-separated session ID, "
+                    "name, and directory per line. Use IDs with workmux session select.",
     )
     listing.add_argument("--json", action="store_true",
-                         help="Print an array of objects with id, name, label, directory, and checkout_max_depth")
+                         help="Print an array of objects with id, name, directory, and checkout_max_depth")
     select = actions.add_parser(
-        "select", help="Select a workspace for an attached client",
+        "select", help="Select a session for an attached client",
         usage="%(prog)s [-h] [--client CLIENT] [--pane PANE] (--index INDEX | TARGET)",
-        description="Switch an attached client between managed workspaces on the selected server. "
-                    "Find stable session IDs with workmux workspace list.",
+        description="Switch an attached client between managed sessions on the selected server. "
+                    "Find stable session IDs with workmux session list.",
     )
     selection = select.add_mutually_exclusive_group(required=True)
     selection.add_argument(
-        "target", nargs="?", metavar="TARGET", help="Workspace ID, session name, or display label",
-    ).completer = completion.workspaces
+        "target", nargs="?", metavar="TARGET", help="Session ID or session name",
+    ).completer = completion.sessions
     selection.add_argument(
-        "--index", type=int, help="1-based workspace index shown in the sidebar",
-    ).completer = completion.workspace_indexes
+        "--index", type=int, help="1-based session index shown in the sidebar",
+    ).completer = completion.session_indexes
     select.add_argument(
-        "--client", help="Attached client to switch; if omitted, the source workspace must have exactly one",
+        "--client", help="Attached client to switch; if omitted, the source session must have exactly one",
     ).completer = completion.clients
     add_pane(select)
 
-    tab = commands.add_parser("tab", help="Create a tab with a sidebar")
-    tabs = tab.add_subparsers(dest="action", required=True)
-    new_tab = tabs.add_parser(
-        "new", help="Create and select a tab with a sidebar",
-        description="Open and select a new tab in the source pane's workspace and its saved directory. "
+    window = commands.add_parser("window", help="Create a window with a sidebar")
+    windows = window.add_subparsers(dest="action", required=True)
+    new_window = windows.add_parser(
+        "new", help="Create and select a window with a sidebar",
+        description="Open and select a new window in the source pane's session and its saved directory. "
                     "Print the new content pane ID.",
     )
-    new_tab.add_argument("name", nargs="?", default="terminal", help="Tab title (default: terminal)")
-    add_pane(new_tab)
+    new_window.add_argument("name", nargs="?", default="terminal", help="Window name (default: terminal)")
+    add_pane(new_window)
 
     team = commands.add_parser(
         "team", help="Launch and manage a three-pane Pi team",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "Quick start (from a Workmux workspace pane):\n"
+            "Quick start (from a Workmux session pane):\n"
             "  1. Launch: workmux team new 'Review parser'\n"
             "     Save the JSON handle's window_id as WINDOW_ID for status and cleanup.\n"
             "     It is valid only on the launching tmux server. Save its socket path:\n"
@@ -139,7 +139,7 @@ def parser() -> argparse.ArgumentParser:
             "     your messaging tool (e.g. peer_send), or give it in lead_pane_id.\n"
             "     Ask once for acknowledgment; registration is not delivery.\n"
             "  3. Inspect: workmux --socket \"$SOCKET\" team status --window \"$WINDOW_ID\"\n"
-            "     If registration or delivery times out, inspect the tab before relaunching.\n"
+            "     If registration or delivery times out, inspect the window before relaunching.\n"
             "  4. Close when done:\n"
             "       workmux --socket \"$SOCKET\" team kill --window \"$WINDOW_ID\"\n"
             "     Closes all panes and removes the window from all linked sessions.\n"
@@ -148,19 +148,19 @@ def parser() -> argparse.ArgumentParser:
     )
     teams = team.add_subparsers(dest="action", required=True)
     new_team = teams.add_parser(
-        "new", help="Start a team in a background tab after the calling tab",
+        "new", help="Start a team in a background window after the calling window",
         usage="%(prog)s [-h] [--profile PROFILE] NAME [-- PI_ARG ...]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "From a pane in a Workmux workspace, create a background tab after the\n"
-            "calling tab without switching. Omit --server and --socket.\n"
+            "From a pane in a Workmux session, create a background window after the\n"
+            "calling window without switching. Omit --server and --socket.\n"
             "\n"
             "Output: one JSON handle on stdout after setup, for example:\n"
             '  {"window_id":"@42","lead_pane_id":"%76","lead_pid":174}\n'
             "lead_pid is the lead's Pi process ID. Success does not imply message\n"
             "delivery or teammate registration. See workmux team --help for handoff.\n"
             "\n"
-            "If lead registration fails, the tab stays open. The handle has lead_pid\n"
+            "If lead registration fails, the window stays open. The handle has lead_pid\n"
             "set to null, stderr has a diagnostic, and exit is nonzero. Inspect the\n"
             "saved window_id with team status before retrying. Earlier errors may\n"
             "produce no handle.\n"
@@ -185,7 +185,7 @@ def parser() -> argparse.ArgumentParser:
         help="Run a trusted lead profile from .workmux/config.toml here and reserve two teammate panes",
     )
     new_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments, metavar="NAME [-- PI_ARG ...]",
-                          help="Nonempty task name: tab title and default fresh Pi session name; Pi args go to lead only")
+                          help="Nonempty task name: window name and default fresh Pi session name; Pi args go to lead only")
     reset_team = teams.add_parser(
         "reset", help="Start or replace both managed teammates from their lead pane",
         usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
@@ -193,7 +193,7 @@ def parser() -> argparse.ArgumentParser:
         description=(
             "From the original lead pane of a team created with team new --profile,\n"
             "start both reserved teammates or stop and replace both existing ones.\n"
-            "The lead and tab title stay unchanged. Omit --server and --socket.\n"
+            "The lead and window name stay unchanged. Omit --server and --socket.\n"
             "\n"
             "Output on success: the new registered teammate PID pair as JSON on stdout.\n"
             '  {"teammate 1":172,"teammate 2":173}\n'
@@ -209,7 +209,7 @@ def parser() -> argparse.ArgumentParser:
             "Use only trusted profiles: the shell command runs in the project directory\n"
             "saved by team new. Put --profile before the phase NAME and Pi args after --:\n"
             "  workmux team reset --profile design 'Design checks' -- --name 'Design review'\n"
-            "Fresh teammate sessions default to NAME-teammate1 and NAME-teammate2.\n"
+            "Fresh teammate Pi sessions default to NAME-teammate1 and NAME-teammate2.\n"
             "Profiles must forward \"$@\" to pass Pi args. Explicit naming or resume\n"
             "options bypass default naming."
         ),
@@ -220,7 +220,7 @@ def parser() -> argparse.ArgumentParser:
     )
     reset_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments,
                             metavar="NAME [-- PI_ARG ...]",
-                            help="Nonempty phase name: base name for fresh teammate sessions; Pi args go to both teammates")
+                            help="Nonempty phase name: base name for fresh teammate Pi sessions; Pi args go to both teammates")
     launch_team = teams.add_parser(
         "launch", help="Run a built-in Pi launcher in the current terminal",
         description="Run a launcher in this terminal rather than targeting tmux. Omit --server and --socket.",
@@ -260,7 +260,7 @@ def parser() -> argparse.ArgumentParser:
             "null means no such pair is available, not that no workers are running.\n"
             "An invalid, missing, or non-team target exits nonzero, not with JSON null."
         ),
-        epilog="From another tab on the same server: workmux team status --window @42",
+        epilog="From another window on the same server: workmux team status --window @42",
     )
     team_status.add_argument(
         "--json", action="store_true",
@@ -292,7 +292,7 @@ def parser() -> argparse.ArgumentParser:
 
     split = commands.add_parser(
         "split", help="Split content without splitting the sidebar",
-        description="Split a content pane in a Workmux workspace. If the source is the sidebar, split content instead. "
+        description="Split a content pane in a Workmux session. If the source is the sidebar, split content instead. "
                     "Print the new pane ID.",
     )
     split.add_argument("direction", choices=("right", "down"), help="Where to place the new pane")
@@ -301,7 +301,7 @@ def parser() -> argparse.ArgumentParser:
     layout = commands.add_parser(
         "layout", help="Retile content while keeping the sidebar on the left",
         description="Arrange the source pane's window while preserving running content. "
-                    "Requires a Workmux workspace with one sidebar in the window.",
+                    "Requires a Workmux session with one sidebar in the window.",
     )
     layout.add_argument("preset", choices=(*LAYOUTS, "next", "previous", "balance"),
                         help="Choose a preset, cycle presets with next/previous, or resize content with balance")
@@ -338,7 +338,7 @@ def parser() -> argparse.ArgumentParser:
                                          "with --mouse); changes output only, not which panes are reloaded",
     ).completer = completion.clients
 
-    agent = commands.add_parser("agent", help="Report an agent's state for sidebar tab indicators")
+    agent = commands.add_parser("agent", help="Report an agent's state for sidebar window indicators")
     agents = agent.add_subparsers(dest="action", required=True)
     state = agents.add_parser(
         "state", help="Set or clear the agent state of a content pane",
@@ -384,23 +384,23 @@ def require_pane(args) -> str:
     return args.pane
 
 
-def resolve_workspace(tmux: Tmux, target: str | None, *, index: int | None = None) -> str:
-    workspaces = tmux.workspaces()
-    if not workspaces:
-        raise WorkmuxError("No workspaces. Create one with: workmux workspace new NAME --dir DIRECTORY")
+def resolve_session(tmux: Tmux, target: str | None, *, index: int | None = None) -> str:
+    sessions = tmux.sessions()
+    if not sessions:
+        raise WorkmuxError("No sessions. Create one with: workmux session new NAME --dir DIRECTORY")
     if index is not None:
-        if not 1 <= index <= len(workspaces):
-            raise WorkmuxError(f"Workspace index out of range: {index} (expected 1-{len(workspaces)})")
-        return workspaces[index - 1].id
-    matches = [workspace.id for workspace in workspaces if target in (
-        workspace.id, workspace.name, workspace.label,
+        if not 1 <= index <= len(sessions):
+            raise WorkmuxError(f"Session index out of range: {index} (expected 1-{len(sessions)})")
+        return sessions[index - 1].id
+    matches = [session.id for session in sessions if target in (
+        session.id, session.name,
     )]
     if len(matches) != 1:
-        raise WorkmuxError(f"Unknown or ambiguous workspace: {target}")
+        raise WorkmuxError(f"Unknown or ambiguous session: {target}")
     return matches[0]
 
 
-def workspace_creation_client(tmux: Tmux, session_number: str) -> str:
+def session_creation_client(tmux: Tmux, session_number: str) -> str:
     # A pane may have moved since TMUX was set. Popups have a separate tty and
     # can inherit a stale TMUX_PANE; for them use the session ID in TMUX instead.
     tty = os.ttyname(sys.stdin.fileno())
@@ -413,13 +413,13 @@ def workspace_creation_client(tmux: Tmux, session_number: str) -> str:
         raise WorkmuxError("Cannot identify the current tmux session.")
     clients = tmux.run("list-clients", "-t", source, "-F", "#{client_name}").splitlines()
     if len(clients) != 1:
-        raise WorkmuxError("Interactive workspace creation requires exactly one attached client in this session.")
+        raise WorkmuxError("Interactive session creation requires exactly one attached client in this session.")
     return clients[0]
 
 
 def attach(tmux: Tmux, session: str) -> int:
     if os.environ.get("TMUX"):
-        raise WorkmuxError("Already inside tmux. Use workspace select, or attach from a terminal outside tmux.")
+        raise WorkmuxError("Already inside tmux. Use session select, or attach from a terminal outside tmux.")
     return subprocess.call([TMUX_EXECUTABLE, *tmux.selector, "attach-session", "-t", session])
 
 
@@ -506,22 +506,22 @@ def main(argv: list[str] | None = None) -> int:
                 reload_popup(tmux, args.popup)
         elif args.command == "dispatch":
             tmux.dispatch(args.binding, require_pane(args))
-        elif args.command == "workspace":
+        elif args.command == "session":
             if args.action == "new":
                 if args.attach and current_socket:
                     raise WorkmuxError("Use --attach only from outside tmux.")
                 name, directory = args.name, args.dir
                 client = None
                 if args.interactive:
-                    from .workspace_prompt import prompt_workspace
-                    selection = prompt_workspace(directory, tmux.workspace_name_taken)
+                    from .session_prompt import prompt_session
+                    selection = prompt_session(directory, tmux.session_name_taken)
                     if selection is None:
                         return 0
                     name, directory = selection
                     if socket and socket == current_socket:
                         session_number = current_tmux[2] if len(current_tmux) == 3 else ""
-                        client = workspace_creation_client(tmux, session_number)
-                session = tmux.new_workspace(name, directory, create_directory=args.interactive,
+                        client = session_creation_client(tmux, session_number)
+                session = tmux.new_session(name, directory, create_directory=args.interactive,
                                              reuse_existing=args.interactive)
                 print(session, flush=True)
                 if client is not None:
@@ -529,17 +529,17 @@ def main(argv: list[str] | None = None) -> int:
                 if args.attach:
                     return attach(tmux, session)
             elif args.action == "list":
-                workspaces = tmux.workspaces()
+                sessions = tmux.sessions()
                 if args.json:
-                    print(json.dumps([vars(workspace) for workspace in workspaces]))
+                    print(json.dumps([vars(session) for session in sessions]))
                 else:
-                    for workspace in workspaces:
-                        print(f"{workspace.id}\t{workspace.label}\t{workspace.directory}")
+                    for session in sessions:
+                        print(f"{session.id}\t{session.name}\t{session.directory}")
             else:
-                tmux.select_workspace(resolve_workspace(tmux, args.target, index=args.index),
+                tmux.select_session(resolve_session(tmux, args.target, index=args.index),
                                       require_pane(args), args.client)
-        elif args.command == "tab":
-            print(tmux.new_tab(require_pane(args), args.name))
+        elif args.command == "window":
+            print(tmux.new_window(require_pane(args), args.name))
         elif args.command == "team":
             from .teams import TeamRegistrationError, clear_team, new_team, refresh_team, reset_team, team_status
             if args.action == "new":

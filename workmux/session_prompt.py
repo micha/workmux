@@ -1,11 +1,11 @@
-"""Terminal prompts for creating a workspace interactively."""
+"""Terminal prompts for creating a session interactively."""
 
 from collections.abc import Callable
 import os
 from pathlib import Path
 import sys
 
-from .core import WorkmuxError, validate_label
+from .core import WorkmuxError, validate_name
 
 
 def directory_matches(text: str) -> list[str]:
@@ -26,13 +26,13 @@ def directory_matches(text: str) -> list[str]:
         return []
 
 
-def prompt_workspace(default_directory: str, name_taken: Callable[[str], bool]) -> tuple[str, str] | None:
+def prompt_session(default_directory: str, name_taken: Callable[[str], bool]) -> tuple[str, str] | None:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise WorkmuxError("Interactive workspace creation requires a terminal.")
+        raise WorkmuxError("Interactive session creation requires a terminal.")
     try:
         import readline
     except ImportError as error:
-        raise WorkmuxError("Interactive workspace creation requires Python's readline module.") from error
+        raise WorkmuxError("Interactive session creation requires Python's readline module.") from error
 
     matches = []
 
@@ -62,19 +62,19 @@ def prompt_workspace(default_directory: str, name_taken: Callable[[str], bool]) 
         try:
             directory = Path(entered).expanduser().resolve()
         except (RuntimeError, ValueError) as error:
-            raise WorkmuxError(f"Cannot resolve workspace directory: {error}") from error
+            raise WorkmuxError(f"Cannot resolve session directory: {error}") from error
         default_name = directory.name
         try:
-            validate_label(default_name)
+            validate_name(default_name)
         except WorkmuxError:
-            label_prompt = "Name (directory basename is not a valid workspace name): "
+            name_prompt = "Name (directory basename is not a valid session name): "
             default_name = ""
         else:
             if not name_taken(default_name):
                 return default_name, str(directory)
-            label_prompt = "Name: "
+            name_prompt = "Name: "
         readline.set_completer(lambda *_: None)
-        return read_with_default(label_prompt, default_name), str(directory)
+        return read_with_default(name_prompt, default_name), str(directory)
     except (EOFError, KeyboardInterrupt):
         return None
     finally:

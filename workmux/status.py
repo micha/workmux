@@ -11,7 +11,7 @@ class WindowIndicators:
     """Only the oldest live owned sidebar publishes, with automatic failover.
 
     The shared activity snapshot elects the publisher without a separate poll.
-    The working heart is steady in the tab bar; only changed glyphs are written.
+    The working heart is steady in the status bar; only changed glyphs are written.
     """
 
     def __init__(self, pane_id: str):
@@ -21,8 +21,8 @@ class WindowIndicators:
 
     def update(self, snapshot: ActivitySnapshot) -> None:
         self.values = dict(snapshot.indicators) if snapshot.publisher == self.pane_id else {}
-        self.states = {(tab.session, tab.id): tab.state for tab in snapshot.tabs
-                       if (tab.session, tab.id) in self.values}
+        self.states = {(window.session, window.id): window.state for window in snapshot.windows
+                       if (window.session, window.id) in self.values}
 
     def publish(self, tmux: Tmux) -> None:
         desired = {key: INDICATORS.get(self.states.get(key, ""), "") for key in self.values}
@@ -41,7 +41,7 @@ class WindowIndicators:
         # A removed/replaced publisher must not keep writing from its cached
         # snapshot. set-option itself schedules tmux's status redraw, even when
         # status-interval is zero; no extra client queries/refreshes are needed.
-        owned = "#{&&:#{==:#{@workmux},1},#{&&:#{==:#{@workspace-sidebar},1},#{!:#{pane_dead}}}}"
+        owned = "#{&&:#{==:#{@workmux},1},#{&&:#{==:#{@workmux-sidebar},1},#{!:#{pane_dead}}}}"
         batch = f"if-shell -F -t {self.pane_id} {quote_tmux(owned)} {quote_tmux(' ; '.join(commands))}\n"
         try:
             tmux.run("source-file", "-", input=batch)

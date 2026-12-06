@@ -33,13 +33,13 @@ class CliHelpTests(unittest.TestCase):
                              "pass a pane ID from that server instead of inheriting $TMUX_PANE",
                              "workmux COMMAND --help")
 
-    def test_workspace_help_shows_required_alternative_targets(self):
-        self.assertIn("(--interactive | NAME)", self.help_text("workspace", "new"))
-        self.assertIn("(--index INDEX | TARGET)", self.help_text("workspace", "select"))
+    def test_session_help_shows_required_alternative_targets(self):
+        self.assertIn("(--interactive | NAME)", self.help_text("session", "new"))
+        self.assertIn("(--index INDEX | TARGET)", self.help_text("session", "select"))
 
-    def test_attach_is_documented_only_as_a_workspace_new_option(self):
+    def test_attach_is_documented_only_as_a_session_new_option(self):
         self.assertNotRegex(self.help_text(), r"[{,]attach[,}]")
-        self.assert_mentions(self.help_text("workspace", "new"), "--attach", "outside tmux only")
+        self.assert_mentions(self.help_text("session", "new"), "--attach", "outside tmux only")
 
     def test_enable_help_distinguishes_server_memory_from_config_files(self):
         help_text = self.help_text("enable")
@@ -52,7 +52,7 @@ class CliHelpTests(unittest.TestCase):
         status = 'workmux --socket "$SOCKET" team status --window "$WINDOW_ID"'
         self.assert_mentions(handoff, "window_id", "valid only on the launching tmux server", "lead_pid",
                              "lead_pane_id", "Ask once for acknowledgment; registration is not delivery",
-                             "inspect the tab before relaunching", status)
+                             "inspect the window before relaunching", status)
         self.assertLess(handoff.index("workmux team new 'Review parser'"), handoff.index(status))
         self.assertNotIn("team kill", handoff)
         self.assert_mentions(cleanup, 'workmux --socket "$SOCKET" team kill --window "$WINDOW_ID"',
@@ -64,9 +64,9 @@ class CliHelpTests(unittest.TestCase):
 
     def test_team_new_help_explains_prerequisites_and_failed_registration(self):
         help_text = self.help_text("team", "new")
-        self.assert_mentions(help_text, "pane in a Workmux workspace", "pi on PATH", "Workmux Pi extension",
+        self.assert_mentions(help_text, "pane in a Workmux session", "pi on PATH", "Workmux Pi extension",
                              "startup", "stdout", '"window_id"', '"lead_pane_id"', '"lead_pid"',
-                             "null", "nonzero", "stderr", "tab stays open", "team status before retrying",
+                             "null", "nonzero", "stderr", "window stays open", "team status before retrying",
                              "NAME-teammate1", "NAME-teammate2", "Linux with /proc and pidfd",
                              'forward "$@"', "workmux team new --profile lead 'Review parser'")
         self.assertLess(help_text.index("Output:"), help_text.index("Examples"))

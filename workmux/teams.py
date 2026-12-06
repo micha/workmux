@@ -1,4 +1,4 @@
-"""Launch and manage three-pane Pi teams in dedicated workspace tabs."""
+"""Launch and manage three-pane Pi teams in dedicated session windows."""
 
 import base64
 from contextlib import contextmanager, suppress
@@ -46,7 +46,7 @@ _POLL = 0.05
 
 def _window(tmux: Tmux, source: str) -> str:
     pane = tmux.pane(source)
-    tmux.require_workspace(pane.session)
+    tmux.require_session(pane.session)
     return pane.window
 
 
@@ -199,7 +199,7 @@ class TeamStart:
 class TeamRegistrationError(WorkmuxError):
     def __init__(self, handle: TeamStart, error: str):
         self.handle = handle
-        super().__init__(f"Team tab {handle.window_id} was created, but lead Pi registration failed: {error}")
+        super().__init__(f"Team window {handle.window_id} was created, but lead Pi registration failed: {error}")
 
 
 def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None = None,
@@ -208,7 +208,7 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
     if not source:
         raise WorkmuxError("Run team new from inside a workmux pane.")
     caller = tmux.pane(source)
-    tmux.require_workspace(caller.session)
+    tmux.require_session(caller.session)
     directory = os.getcwd()
     lead_token = uuid4().hex
     lead_launch = None
@@ -247,7 +247,7 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
     try:
         sidebar = tmux.add_sidebar(lead)
         sidebar_pid = tmux.run("display-message", "-p", "-t", target + "." + sidebar, "#{pane_pid}")
-        owned[sidebar] = _all(_eq("@workspace-sidebar", "1"), _eq("pane_pid", sidebar_pid))
+        owned[sidebar] = _all(_eq("@workmux-sidebar", "1"), _eq("pane_pid", sidebar_pid))
         tmux._ensure_focus_hooks(lead)
         try:
             _, left, right = split_sizes(tmux.pane(lead).width, 3)
@@ -281,9 +281,9 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
                     start_pi(pane, role, uuid4().hex, _named_pi_args(name, (), teammate=role))
     except (WorkmuxError, OSError, KeyboardInterrupt):
         with suppress(WorkmuxError, OSError):
-            _discard_new_tab(tmux, target, owned)
+            _discard_new_window(tmux, target, owned)
         raise
-    # The tab is now created. A failed wait must not undo creation, and the
+    # The window is now created. A failed wait must not undo creation, and the
     # caller needs the same handle to inspect it without changing focus.
     handle = TeamStart(window, lead)
     try:
@@ -294,9 +294,9 @@ def new_team(tmux: Tmux, source: str | None, name: str, *, profile: str | None =
         raise TeamRegistrationError(handle, "interrupted while waiting.") from error
 
 
-def _discard_new_tab(tmux: Tmux, target: str, owned: dict[str, str]) -> None:
+def _discard_new_window(tmux: Tmux, target: str, owned: dict[str, str]) -> None:
     # In one tmux queue, refuse rollback if someone moved in another pane,
-    # repurposed one we reserved, or linked this tab into another session.
+    # repurposed one we reserved, or linked this window into another session.
     pane_owned = "0"
     for pane, guard in owned.items():
         pane_owned = "#{?" + _eq("pane_id", pane) + "," + guard + "," + pane_owned + "}"
@@ -370,7 +370,7 @@ class _Pane:
         return _Process(int(self.leader), int(self.start))
 
 
-_FIELDS = ("pane_id", "@workspace-sidebar", "pane_dead", "pane_pid", "pane_dead_time", "pane_dead_status",
+_FIELDS = ("pane_id", "@workmux-sidebar", "pane_dead", "pane_pid", "pane_dead_time", "pane_dead_status",
            "pane_dead_signal", OWNER, LEADER, START, EXPECTED, REGISTRATION, "remain-on-exit",
            "s/[\t\r\n]/ /:pane_start_command", f"s/[\t\r\n]/ /:{_PROFILE}", f"s/[\t\r\n]/ /:{MOUNTS}")
 
@@ -544,7 +544,7 @@ def _marker(owner: str) -> str:
 
 
 def _guard(window: str, team: _Managed, pane: _Pane) -> str:
-    fields = [("@workspace-sidebar", pane.sidebar), (OWNER, pane.owner), (LEADER, pane.leader),
+    fields = [("@workmux-sidebar", pane.sidebar), (OWNER, pane.owner), (LEADER, pane.leader),
               (START, pane.start), (EXPECTED, pane.expected),
               (REGISTRATION, pane.registration), ("remain-on-exit", pane.remain), ("pane_dead", pane.dead)]
     if pane.dead == "1":
@@ -876,7 +876,7 @@ class _Slot:
 
 
 def _live_slots(tmux: Tmux, window: str, *, timeout: float | None = None) -> dict[str, _Slot]:
-    guard = _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"), "#{!:#{@workspace-sidebar}}")
+    guard = _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"), "#{!:#{@workmux-sidebar}}")
     fmt = "\t".join((*map(_var, ("pane_id", "pane_pid", EXPECTED, REGISTRATION)), guard))
     slots = {}
     for line in tmux.run("list-panes", "-t", window, "-F", fmt, timeout=timeout).splitlines():
@@ -923,7 +923,7 @@ def team_status(tmux: Tmux, source: str | None = None, *, window: str | None = N
             raise WorkmuxError("Pass a stable tmux window ID (for example, @12) to --window.")
         managed_link = _all(_eq("@workmux", "1"), _eq("window_id", window))
         if not tmux.run("list-windows", "-a", "-f", managed_link, "-F", "#{window_id}"):
-            raise WorkmuxError(f"Window {window} is not in a workmux workspace on this server.")
+            raise WorkmuxError(f"Window {window} is not in a workmux session on this server.")
     ids, managed, _ = _team(tmux, window)
     pair = state = None
     panes = {}

@@ -44,11 +44,11 @@ with tempfile.TemporaryDirectory(prefix="workmux-environment-") as temporary:
         return run(tmux, "-S", socket, *args)
 
     try:
-        session = workmux("workspace", "new", "test", "--dir", temporary)
+        session = workmux("session", "new", "test", "--dir", temporary)
         pane = native("list-panes", "-t", session, "-F",
-                      "#{?@workspace-sidebar,,#{pane_id}}")
-        tab = workmux("tab", "new", "second", "--pane", pane)
-        workmux("split", "right", "--pane", tab)
+                      "#{?@workmux-sidebar,,#{pane_id}}")
+        window = workmux("window", "new", "second", "--pane", pane)
+        workmux("split", "right", "--pane", window)
         deadline = time.monotonic() + 5
         while len(list(root.glob("pythonpath-*"))) < 3 and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="workmux-environment-") as temporary:
         deadline = time.monotonic() + 5
         while True:
             commands = native("list-panes", "-a", "-F",
-                              "#{@workspace-sidebar}\t#{pane_dead}\t#{pane_current_command}"
+                              "#{@workmux-sidebar}\t#{pane_dead}\t#{pane_current_command}"
                               "\t#{pane_start_command}")
             sidebars = [line for line in commands.splitlines() if line.startswith("1\t")]
             ready = len(sidebars) == 2 and all(
@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix="workmux-environment-") as temporary:
         print("Captured shell files:", {p.name: p.read_text() for p in root.glob("*-*")
                                         if p.is_file()}, file=sys.stderr)
         subprocess.run([tmux, "-S", socket, "list-panes", "-a", "-F",
-                        "#{pane_id}\t#{session_id}\t#{window_id}\t#{@workspace-sidebar}\t#{pane_active}"
+                        "#{pane_id}\t#{session_id}\t#{window_id}\t#{@workmux-sidebar}\t#{pane_active}"
                         "\t#{pane_width}\t#{window_width}\t#{window_zoomed_flag}\t#{pane_current_path}"
                         "\t#{@workmux-sidebar-width}"], env=env)
         raise

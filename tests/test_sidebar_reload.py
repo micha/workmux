@@ -25,7 +25,7 @@ class SidebarReloadTests(unittest.TestCase):
         for call, target, pane in zip(run.call_args_list[1:], ('$0:@0.%1', '$2:@2.%4'), ('%1', '%4')):
             self.assertEqual(call.args[:4], ('if-shell', '-F', '-t', target))
             self.assertIn('#{@workmux}', call.args[4])
-            self.assertIn('#{@workspace-sidebar}', call.args[4])
+            self.assertIn('#{@workmux-sidebar}', call.args[4])
             self.assertIn('respawn-pane -k -t ' + pane, call.args[5])
             self.assertIn(quote_tmux(tmux.helper('sidebar', 'run')), call.args[5])
             self.assertNotIn('kill-pane', call.args[5])
