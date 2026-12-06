@@ -101,6 +101,17 @@ class CliHelpTests(unittest.TestCase):
                              "--read-only=.", "--read-write", "does not fall back to plain Pi", "-- PI_ARG")
         self.assertRegex(help_text, r"not (?:a security boundary|security isolation)")
 
+    def test_pi_extension_help_explains_installation_safety_and_status_scope(self):
+        self.assert_mentions(self.help_text("pi"), "install", "uninstall", "status", "reload")
+        for action in ("install", "uninstall"):
+            self.assert_mentions(self.help_text("pi", action), "Pi", "edited", "unowned", "symlinks",
+                                 "/reload", "--agent-dir", "$PI_CODING_AGENT_DIR", "~/.pi/agent")
+        self.assert_mentions(self.help_text("pi", "status"), "Read-only", "conflicts", "available updates",
+                             "without writing files", "Does not check whether Pi is installed",
+                             "running instance has loaded the extension", "--agent-dir")
+        self.assertNotRegex(self.help_text(), r"[{,](?:install|uninstall)[,}]")
+        self.assertNotIn("hook", self.help_text("agent"))
+
     def test_pi_reload_leaf_explains_server_wide_scope_and_acknowledgment(self):
         help_text = self.help_text("pi", "reload")
         self.assert_mentions(help_text, "/reload", "selected tmux server", "non-Workmux sessions", "draft",

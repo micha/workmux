@@ -70,11 +70,16 @@ class BashCompletionTests(unittest.TestCase):
         self.assertEqual(self.complete("workmux team new --p"), {"--profile"})
         self.assertEqual(self.complete("workmux team reset --p"), {"--profile"})
         self.assertEqual(self.complete("workmux team reset --profile "), set())
-        self.assertEqual(self.complete("workmux install p"), {"pi"})
+        self.assertEqual(self.complete("workmux pi "), {"install", "uninstall", "status", "reload"})
+        self.assertEqual(self.complete("workmux pi inst"), {"install"})
+        self.assertNotIn("install", self.complete("workmux inst"))
+        self.assertNotIn("uninstall", self.complete("workmux uninst"))
+        self.assertEqual(self.complete("workmux agent "), {"state"})
         self.assertEqual(self.complete("workmux layout main-v"), {"main-vertical", "main-vertical-mirrored"})
         (self.root / "repo space").mkdir()
         (self.root / "repo-file").touch()
-        for argument in ("session new --dir ", "session new --dir=", "install pi --agent-dir "):
+        for argument in ("session new --dir ", "session new --dir=", "pi install --agent-dir ",
+                         "pi uninstall --agent-dir ", "pi status --agent-dir "):
             with self.subTest(argument=argument):
                 self.assertEqual(self.complete(f"workmux {argument}repo"), {r"repo\ space/"})
 

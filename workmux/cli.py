@@ -10,7 +10,6 @@ import sys
 from . import completion
 from .core import AGENT_STATES, TMUX_EXECUTABLE, Tmux, WorkmuxError, tmux_socket
 from .layouts import LAYOUTS
-from .plugins import HARNESSES
 
 
 def add_pane(parser: argparse.ArgumentParser | argparse._MutuallyExclusiveGroup) -> None:
@@ -57,22 +56,6 @@ def parser() -> argparse.ArgumentParser:
         description="Print an opt-in Bash completion script to stdout. Requires the optional workmux[completion] extra.",
     )
     shell_completion.add_argument("shell", choices=("bash",))
-
-    for action, summary, description in (
-        ("install", "List or install/update agent integrations",
-         "Without a harness, list integration paths and status without writing files. With a harness, install or "
-         "update the integration in its personal configuration directory. Refuses to overwrite edited or unowned "
-         "integrations and symlinks. Follow the printed reload or restart instructions."),
-        ("uninstall", "Remove an intact Workmux agent integration",
-         "Remove only the files or hook entries owned by the selected Workmux integration. Refuses to remove edited "
-         "integrations and symlinks. Follow the printed reload or restart instructions."),
-    ):
-        plugin = commands.add_parser(action, help=summary, description=description)
-        plugin.add_argument("plugin", choices=HARNESSES, nargs="?" if action == "install" else None,
-                            help="Harness to manage" + (" (omit to list status)" if action == "install" else ""))
-        plugin.add_argument(
-            "--agent-dir", help="Override the harness's personal configuration directory",
-        ).completer = completion.directories
 
     session = commands.add_parser("session", help="Create and list sessions")
     actions = session.add_subparsers(dest="action", required=True)
@@ -322,8 +305,23 @@ def parser() -> argparse.ArgumentParser:
                     "and running content. Does not recreate missing sidebars, reload tmux configuration, or reload Pi.",
     )
 
-    pi = commands.add_parser("pi", help="Manage registered interactive Pi instances")
+    pi = commands.add_parser("pi", help="Manage the Pi extension and registered interactive Pi instances")
     pi_actions = pi.add_subparsers(dest="action", required=True)
+    for action, summary, description in (
+        ("install", "Install or update the Workmux Pi extension",
+         "Install or update the extension in Pi's personal agent directory. Refuses to overwrite edited or "
+         "unowned files and symlinks. Run /reload in Pi afterward."),
+        ("uninstall", "Remove an intact Workmux Pi extension",
+         "Remove only the owned Pi extension, preserving unrelated files and settings. Refuses to remove edited "
+         "or unowned files and symlinks. Run /reload in Pi afterward."),
+        ("status", "Show the Pi extension's installation path and status",
+         "Read-only: report the extension's installation path, conflicts, and available updates without writing "
+         "files. Does not check whether Pi is installed or a running instance has loaded the extension."),
+    ):
+        plugin = pi_actions.add_parser(action, help=summary, description=description)
+        plugin.add_argument(
+            "--agent-dir", help="Override Pi's personal agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)",
+        ).completer = completion.directories
     reload_pi = pi_actions.add_parser(
         "reload", help="Request /reload in ready Pi panes on the selected tmux server",
         description="Request /reload server-wide on the selected tmux server, including non-Workmux sessions. "
@@ -352,12 +350,6 @@ def parser() -> argparse.ArgumentParser:
                                        "sidebar placement)",
     ).completer = completion.directories
     add_pane(state)
-    hook = agents.add_parser(
-        "hook", help="Internal best-effort Codex/Claude command hook",
-        description="Internal hook run by the installed Codex/Claude integration, not a manual reporting command.",
-    )
-    hook.add_argument("harness", choices=("codex", "claude"))
-    hook.add_argument("--pid", required=True, type=int, help="Harness process ID supplied by its hook shell")
 
     enable = commands.add_parser(
         "enable", help="Enable or reconcile Workmux in an existing tmux session",
@@ -432,22 +424,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "completion":
             print(completion.bash_script())
             return 0
-        if args.command in ("install", "uninstall"):
-            from .plugins import install_plugin, plugin_status, uninstall_plugin
-            if args.command == "install" and args.plugin is None:
-                entries = [(harness, *plugin_status(harness, args.agent_dir)) for harness in HARNESSES]
-                name_width = max(len(harness) for harness, _, _ in entries)
-                status_width = max(len(status) for _, status, _ in entries)
-                print("Supported harnesses:")
-                for harness, status, path in entries:
-                    print(f"  {harness:<{name_width}}  {status:<{status_width}}  {path}")
-                return 0
-            operation = install_plugin if args.command == "install" else uninstall_plugin
-            print(operation(args.plugin, args.agent_dir))
-            return 0
-        if args.command == "agent" and args.action == "hook":
-            from .agent_hooks import run_hook
-            run_hook(args.harness, args.pid)
+        if args.command == "pi" and args.action in ("install", "uninstall", "status"):
+            from .plugins import install_pi, pi_status, uninstall_pi
+            if args.action == "status":
+                status, path = pi_status(args.agent_dir)
+                print(f"{status}: {path}")
+            else:
+                operation = install_pi if args.action == "install" else uninstall_pi
+                print(operation(args.agent_dir))
             return 0
         if args.command == "team" and args.action == "launch":
             if args.server or args.socket is not None:

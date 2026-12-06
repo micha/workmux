@@ -25,4 +25,4 @@ where = ["."]
 include = ["workmux", "workmux.*"]
 
 [tool.setuptools.package-data]
-workmux = ["resources/*.ts", "resources/*.mjs", "resources/*.json", "resources/prompts/pi/team/*.md"]
+workmux = ["resources/*.ts", "resources/prompts/pi/team/*.md"]

@@ -1,6 +1,6 @@
 /**
  * Pi sidebar state and OSC 9 desktop notifications, including over SSH and tmux.
- * Installed by `workmux install pi`; removed by `workmux uninstall pi`.
+ * Installed by `workmux pi install`; removed by `workmux pi uninstall`.
  * Desktop notifications require `allow-passthrough on` (or `all`) in tmux.
  * Reload with /reload. Run /workmux-notify-test and switch away from your terminal.
  */
@@ -41,7 +41,7 @@ const expectedLaunchOption = "@workmux_team_expected_launch";
 const teamRegistrationOption = "@workmux_team_registration";
 const teamRoles = ["lead", "teammate 1", "teammate 2"] as const;
 type TeamRole = typeof teamRoles[number];
-// `workmux install pi` embeds the reviewed Markdown here before checksumming.
+// `workmux pi install` embeds the reviewed Markdown here before checksumming.
 const teamPrompts: Partial<Record<TeamRole | "shared", string>> = /* workmux:team-prompts */ {};
 
 function teamLaunchId(): string | undefined {

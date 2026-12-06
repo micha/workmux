@@ -901,7 +901,7 @@ def _wait_for_lead_pid(tmux: Tmux, window: str, lead: str, launch: str) -> int:
             return pid
         time.sleep(max(0.0, min(_POLL, deadline - time.monotonic())))
     raise WorkmuxError(f"no registration within {_START_TIMEOUT:g}s. Check pane {lead} and install or update "
-                       "the Workmux Pi extension (`workmux install pi`).")
+                       "the Workmux Pi extension (`workmux pi install`).")
 
 
 def _plain_pair(slots: dict[str, _Slot], ids: list[str]) -> dict[str, int] | None:

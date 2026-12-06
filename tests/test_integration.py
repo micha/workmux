@@ -27,7 +27,7 @@ from workmux.core import Tmux, WorkmuxError, quote_tmux
 from workmux.integration import FOCUS_HOOK_OPTION
 from workmux.layouts import LAYOUTS
 from workmux.pi_reload import reload_panes
-from workmux.plugins import install_plugin
+from workmux.plugins import install_pi
 from workmux.sidebar import sidebar_rows
 from workmux.status import WindowIndicators
 from workmux.teams import new_team, reset_team, team_status
@@ -2441,7 +2441,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
     @unittest.skipUnless(shutil.which("pi"), "Pi is not installed")
     def test_pi_reload_reloads_native_tui_and_preserves_a_draft(self):
         agent_dir = Path(self.temporary.name) / "pi-agent"
-        install_plugin("pi", str(agent_dir))
+        install_pi(str(agent_dir))
         (agent_dir / "settings.json").write_text('{"defaultProjectTrust":"always"}')
         environment = [arg for key in ("DATA", "CACHE", "STATE")
                        for arg in ("-e", f"XDG_{key}_HOME={Path(self.temporary.name) / key.lower()}")]
@@ -3044,49 +3044,6 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.tmux.pane(second + ":").id == attention)
         self.assertEqual(self.tmux.pane(second + ":").window, target)
         self.assertEqual(next(window.state for window in self.tmux.attention_windows() if window.id == target), "working")
-
-    @unittest.skipUnless(Path("/proc/self/fd").exists(), "command-hook TTY verification needs Linux procfs")
-    def test_command_hooks_report_live_harness_pid_in_private_tmux(self):
-        for harness in ("codex", "claude"):
-            with self.subTest(harness=harness):
-                session, content, _ = self.session(f"hooks-{harness}")
-                script = Path(self.temporary.name) / f"{harness}-hook-driver.py"
-                command = f'workmux agent hook {harness} --pid "$PPID" 2>/dev/null || true'
-                script.write_text(
-                    "import json, os, subprocess, sys\n"
-                    "print('HOOK-DRIVER-READY', flush=True)\n"
-                    "for line in sys.stdin:\n"
-                    "    event = line.strip()\n"
-                    "    if event == 'quit': break\n"
-                    "    payload = {'hook_event_name': event, 'cwd': os.getcwd()}\n"
-                    f"    subprocess.run(['/bin/sh', '-c', {command!r}], input=json.dumps(payload), text=True, start_new_session={harness == 'claude'!r})\n"
-                    "    print('HOOK-DONE-' + event, flush=True)\n"
-                )
-                self.attach(session)
-                self.tmux.run("send-keys", "-t", content.id,
-                              shlex.join([sys.executable, str(script)]), "Enter")
-                eventually(lambda: "HOOK-DRIVER-READY" in self.tmux.run("capture-pane", "-p", "-t", content.id))
-                # Watch from another window so BEL becomes a pending native alert.
-                self.tmux.new_window(content.id, "observer")
-                pid = None
-                for event, expected in (("UserPromptSubmit", "working"), ("PermissionRequest", "attention"),
-                                        ("PostToolUse", "working"), ("Stop", "finished")):
-                    self.tmux.run("send-keys", "-t", content.id, event, "Enter")
-
-                    def report_matches():
-                        value = self.tmux.run("show-options", "-pqv", "-t", content.id, "@workmux-agent")
-                        return json.loads(value) if value and json.loads(value).get("state") == expected else None
-
-                    report = eventually(report_matches, f"{harness} {event} did not report {expected}")
-                    if pid is None:
-                        pid = report["pid"]
-                    self.assertEqual(report["pid"], pid)
-                    os.kill(pid, 0)  # The recorded PID is not the already-exited hook.
-                eventually(lambda: any(window.state == "finished" and window.pane == content.id
-                                       for window in self.tmux.attention_windows()))
-                self.tmux.run("send-keys", "-t", content.id, "SessionEnd", "Enter")
-                eventually(lambda: self.tmux.run("show-options", "-pqv", "-t", content.id, "@workmux-agent") == "")
-                self.tmux.run("send-keys", "-t", content.id, "quit", "Enter")
 
     def test_keyboard_navigation_selects_child_row(self):
         first, content, sidebar = self.session("first")

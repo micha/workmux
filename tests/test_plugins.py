@@ -1,4 +1,5 @@
 import hashlib
+from importlib.resources import files
 import io
 import os
 from pathlib import Path
@@ -95,18 +96,18 @@ class PiPluginTests(unittest.TestCase):
 
     def test_cli_uses_explicit_directory_and_never_constructs_tmux(self):
         with patch("workmux.cli.Tmux") as tmux, patch("sys.stdout", new_callable=io.StringIO) as stdout:
-            self.assertEqual(main(["install", "pi", "--agent-dir", str(self.directory)]), 0)
+            self.assertEqual(main(["pi", "install", "--agent-dir", str(self.directory)]), 0)
             self.assertTrue(self.target.exists())
             self.assertIn("/reload", stdout.getvalue())
-            self.assertEqual(main(["uninstall", "pi", "--agent-dir", str(self.directory)]), 0)
+            self.assertEqual(main(["pi", "uninstall", "--agent-dir", str(self.directory)]), 0)
             tmux.assert_not_called()
 
     def test_cli_honors_pi_environment_override(self):
         with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.directory)}), \
                 patch("sys.stdout", new_callable=io.StringIO):
-            self.assertEqual(main(["install", "pi"]), 0)
+            self.assertEqual(main(["pi", "install"]), 0)
             self.assertTrue(self.target.exists())
-            self.assertEqual(main(["uninstall", "pi"]), 0)
+            self.assertEqual(main(["pi", "uninstall"]), 0)
             self.assertFalse(self.target.exists())
 
     def test_cli_reports_conflicts_and_filesystem_errors(self):
@@ -114,19 +115,25 @@ class PiPluginTests(unittest.TestCase):
         self.target.write_text("personal file")
         for operation in ("install", "uninstall"):
             with patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                self.assertEqual(main([operation, "pi", "--agent-dir", str(self.directory)]), 1)
+                self.assertEqual(main(["pi", operation, "--agent-dir", str(self.directory)]), 1)
                 self.assertIn("Refusing", stderr.getvalue())
-        with patch("workmux.plugins._content", side_effect=PermissionError("denied")), \
+        with patch("workmux.plugins.pi_extension", side_effect=PermissionError("denied")), \
                 patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self.target.unlink()
-            self.assertEqual(main(["install", "pi", "--agent-dir", str(self.directory)]), 1)
+            self.assertEqual(main(["pi", "install", "--agent-dir", str(self.directory)]), 1)
             self.assertIn("denied", stderr.getvalue())
 
-    def test_cli_requires_a_supported_plugin(self):
-        for arguments in (["uninstall"], ["install", "other"], ["uninstall", "other"]):
-            with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
-                main(arguments)
+    def test_cli_rejects_old_commands_and_harness_selectors(self):
+        arguments = (["pi"], ["install"], ["uninstall"], ["install", "pi"], ["uninstall", "pi"],
+                     ["pi", "install", "pi"], ["pi", "uninstall", "pi"], ["agent", "hook"])
+        arguments += tuple(["pi", action, harness] for action in ("install", "uninstall", "status")
+                           for harness in ("opencode", "codex", "claude"))
+        for command in arguments:
+            with self.subTest(command=command), patch("workmux.cli.Tmux") as tmux, \
+                    patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as error:
+                main(command)
             self.assertEqual(error.exception.code, 2)
+            tmux.assert_not_called()
 
     def test_status_reports_missing_current_older_and_conflicting_files(self):
         self.assertEqual(pi_status(str(self.directory)), ("not installed", self.target))
@@ -149,23 +156,109 @@ class PiPluginTests(unittest.TestCase):
         self.target.mkdir()
         self.assertEqual(pi_status(str(self.directory)), ("conflict (directory)", self.target))
 
-    def test_cli_install_without_harness_lists_status_without_tmux_or_writes(self):
-        with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.directory),
-                                     "OPENCODE_CONFIG_DIR": str(self.directory / "opencode"),
-                                     "CODEX_HOME": str(self.directory / "codex"),
-                                     "CLAUDE_CONFIG_DIR": str(self.directory / "claude")}), \
+    def test_cli_status_is_read_only_and_never_constructs_tmux(self):
+        with patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.directory)}), \
                 patch("workmux.cli.Tmux") as tmux, patch("sys.stdout", new_callable=io.StringIO) as stdout:
-            self.assertEqual(main(["install"]), 0)
-            self.assertIn("Supported harnesses:", stdout.getvalue())
-            self.assertRegex(stdout.getvalue(), r"pi\s+not installed\s+")
+            self.assertEqual(main(["pi", "status"]), 0)
+            self.assertEqual(stdout.getvalue(), f"not installed: {self.target}\n")
             self.assertFalse(self.directory.exists())
             install_pi(str(self.directory))
-            stdout.seek(0)
-            stdout.truncate()
-            self.assertEqual(main(["install", "--agent-dir", str(self.directory)]), 0)
-            self.assertRegex(stdout.getvalue(), r"pi\s+installed\s+")
-            self.assertIn(str(self.target), stdout.getvalue())
+            for content, status in ((pi_extension(), "installed"),
+                                    (managed(b"// older version\n"), "installed (update available)"),
+                                    (b"personal extension", "conflict (unowned or edited file)")):
+                with self.subTest(status=status):
+                    self.target.write_bytes(content)
+                    timestamp = self.target.stat().st_mtime_ns
+                    stdout.seek(0)
+                    stdout.truncate()
+                    self.assertEqual(main(["pi", "status", "--agent-dir", str(self.directory)]), 0)
+                    self.assertEqual(stdout.getvalue(), f"{status}: {self.target}\n")
+                    self.assertEqual(self.target.read_bytes(), content)
+                    self.assertEqual(self.target.stat().st_mtime_ns, timestamp)
             tmux.assert_not_called()
+
+    def test_symlinked_roots_and_ancestors_support_full_lifecycle(self):
+        self.directory.mkdir(parents=True)
+        for nested in (False, True):
+            with self.subTest(nested=nested):
+                actual = self.directory / f"actual-{nested}"
+                actual.mkdir()
+                linked = self.directory / f"linked-{nested}"
+                linked.symlink_to(actual, target_is_directory=True)
+                root = linked / "config" / "agent" if nested else linked
+                real_root = actual / "config" / "agent" if nested else actual
+                target = real_root / "extensions" / PI_FILENAME
+                inode = linked.lstat().st_ino
+                self.assertEqual(pi_status(str(root))[0], "not installed")
+                self.assertIn("Not installed:", uninstall_pi(str(root)))
+                self.assertEqual(list(actual.iterdir()), [])
+                install_pi(str(root))
+                self.assertEqual(pi_status(str(root))[0], "installed")
+                timestamp = target.stat().st_mtime_ns
+                self.assertIn("Already installed:", install_pi(str(root)))
+                self.assertEqual(target.stat().st_mtime_ns, timestamp)
+                target.write_bytes(managed(b"// older integration\n"))
+                self.assertEqual(pi_status(str(root))[0], "installed (update available)")
+                install_pi(str(root))
+                self.assertEqual(target.read_bytes(), pi_extension())
+                extra = real_root / "personal-settings.json"
+                extra.write_text('{"keep": true}')
+                uninstall_pi(str(root))
+                self.assertEqual(pi_status(str(root))[0], "not installed")
+                self.assertEqual(extra.read_text(), '{"keep": true}')
+                self.assertTrue(linked.is_symlink())
+                self.assertEqual(linked.readlink(), actual)
+                self.assertEqual(linked.lstat().st_ino, inode)
+
+    def test_symlinked_extensions_directory_is_preserved(self):
+        actual = self.directory / "actual-extensions"
+        actual.mkdir(parents=True)
+        self.target.parent.symlink_to(actual, target_is_directory=True)
+        inode = self.target.parent.lstat().st_ino
+        extra = actual / "personal-file"
+        extra.write_text("keep")
+        install_pi(str(self.directory))
+        self.assertEqual(pi_status(str(self.directory))[0], "installed")
+        self.assertEqual((actual / PI_FILENAME).read_bytes(), pi_extension())
+        uninstall_pi(str(self.directory))
+        self.assertFalse((actual / PI_FILENAME).exists())
+        self.assertEqual(extra.read_text(), "keep")
+        self.assertEqual(self.target.parent.readlink(), actual)
+        self.assertEqual(self.target.parent.lstat().st_ino, inode)
+
+    def test_managed_symlinks_and_edited_files_through_linked_roots_are_preserved(self):
+        install_pi(str(self.directory))
+        linked = self.directory.parent / "linked-root"
+        linked.symlink_to(self.directory, target_is_directory=True)
+        content = self.target.read_bytes() + b"\ncustom edit\n"
+        self.target.write_bytes(content)
+        for operation in (install_pi, uninstall_pi):
+            with self.assertRaisesRegex(WorkmuxError, "unowned or edited"):
+                operation(str(linked))
+        self.assertEqual(pi_status(str(linked))[0], "conflict (unowned or edited file)")
+        self.assertEqual(self.target.read_bytes(), content)
+        self.target.unlink()
+        other = self.directory / "outside.ts"
+        for dangling in (False, True):
+            with self.subTest(dangling=dangling):
+                if not dangling:
+                    other.write_bytes(pi_extension())
+                else:
+                    other.unlink()
+                self.target.symlink_to(other)
+                for operation in (install_pi, uninstall_pi):
+                    with self.assertRaisesRegex(WorkmuxError, "symlink"):
+                        operation(str(linked))
+                self.assertEqual(pi_status(str(linked))[0], "conflict (symlink)")
+                self.assertTrue(self.target.is_symlink())
+                if not dangling:
+                    self.assertEqual(other.read_bytes(), pi_extension())
+                self.target.unlink()
+        self.assertTrue(linked.is_symlink())
+
+    def test_only_pi_integration_is_bundled(self):
+        resources = files("workmux").joinpath("resources")
+        self.assertEqual({resource.name for resource in resources.iterdir() if resource.is_file()}, {"pi-notify.ts"})
 
     def test_bundled_typescript_extension(self):
         node = shutil.which("node")

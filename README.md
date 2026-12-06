@@ -5,8 +5,8 @@ Enable it per tmux session; each window gets a left sidebar beside your
 ordinary terminal panes.
 
 Start tmux with your normal configuration, then enable workmux in the sessions
-you choose. Optional Pi, OpenCode, Codex, and Claude Code integrations add
-agent-state indicators and desktop notifications.
+you choose. The optional Pi extension adds agent-state indicators and desktop
+notifications.
 
 ![Workmux sidebar with sessions, Git checkout indicators, and split terminal panes](docs/demo.png)
 
@@ -18,9 +18,9 @@ agent-state indicators and desktop notifications.
 - tmux 3.8 or newer.
 - The installed `workmux` command must be on tmux's `PATH`.
 
-The Python package installs its Tree-sitter dependencies automatically. Agent
-harnesses are needed only for their optional integrations; desktop notifications
-additionally require a compatible terminal.
+The Python package installs its Tree-sitter dependencies automatically. Pi is
+needed only for its optional extension; desktop notifications additionally
+require a compatible terminal.
 
 ## Install
 
@@ -345,7 +345,7 @@ hides those rows; working agents remain visible without an alert. Other native
 alerts appear when there is no applicable agent state. Workmux preserves tmux's
 normal alert monitoring and clearing behavior.
 
-Install an [agent integration](#optional-agent-integrations) for automatic reports.
+Install the [Pi extension](#optional-pi-integration) for automatic reports.
 Agent states are explicitly reported, not guessed from running commands; stale
 reports are ignored when the integration supplies a process ID. Native tmux
 alerts need no integration, but their monitoring settings remain your responsibility.
@@ -451,7 +451,7 @@ tmux's `:` prompt.
 
 ### Start a Pi team in a new window
 
-Install or update the Workmux Pi extension with `workmux install pi` for PID
+Install or update the Workmux Pi extension with `workmux pi install` for PID
 registration and role guidance, and put `pi` on your `PATH`. From a shell or
 Pi's `bash` tool in a workmux session, run:
 
@@ -537,7 +537,7 @@ For a short launcher guide, run `workmux team --help`.
 #### Launch workers by project phase (Linux)
 
 Manage worker profiles on Linux with `/proc` and pidfd support. Install or
-update the Workmux Pi extension (`workmux install pi`) so the workers can
+update the Workmux Pi extension (`workmux pi install`) so the workers can
 register. In a project, put the launch commands in `.workmux/config.toml`:
 
 ```toml
@@ -693,32 +693,23 @@ After detaching, remove only the demonstration server with:
 tmux -L workmux-demo kill-server
 ```
 
-## Optional agent integrations
+## Optional Pi integration
 
-Install an integration on the machine where its harness runs:
+Install the extension on the machine where Pi runs, with `workmux` on Pi's `PATH`:
 
 ```sh
-workmux install          # List supported harnesses and installation status
-workmux install pi       # Or: opencode, codex, claude
-workmux uninstall pi     # Remove it later
+workmux pi status       # Show installation path and status without writing files
+workmux pi install      # Install or update the extension
+workmux pi uninstall    # Remove it later
 ```
 
-Only install the integrations you use, and put `workmux` on the harness's `PATH`.
-The listing is read-only: it reports conflicts and available updates, not whether
-a harness is installed or a running session has loaded the integration.
-Installation preserves harness settings, hook trust, and project configuration.
+Workmux manages only `extensions/workmux-notify.ts` under `~/.pi/agent`.
+`PI_CODING_AGENT_DIR` selects another personal agent directory; `--agent-dir PATH`
+overrides it for any of these commands. Installation preserves Pi settings and
+project configuration.
 
-| Harness | Managed files or entries under its personal configuration directory | Directory override |
-| --- | --- | --- |
-| Pi | `extensions/workmux-notify.ts` under `~/.pi/agent` | `PI_CODING_AGENT_DIR` |
-| OpenCode | `plugins/workmux-notify.js` under `~/.config/opencode` | `OPENCODE_CONFIG_DIR`; otherwise `XDG_CONFIG_HOME/opencode` |
-| Codex | Workmux hook groups in `hooks.json` under `~/.codex` | `CODEX_HOME` |
-| Claude Code | `skills/workmux/.claude-plugin/plugin.json` and `skills/workmux/hooks/hooks.json` under `~/.claude` | `CLAUDE_CONFIG_DIR` |
-
-Use `--agent-dir PATH` to override the selected harness's personal directory.
-With no harness specified, the same override is used for each status entry.
-
-### Pi integration
+Status reports conflicts and available updates, not whether Pi is installed or a
+running instance has loaded the extension. Pi is the only bundled agent integration.
 
 Run `/reload` in Pi after installing or uninstalling. Test with
 `/workmux-notify-test`, then switch away from your terminal within three seconds.
@@ -734,7 +725,7 @@ in final reply text still counts as finished: the extension does not interpret
 prose, and finished does not imply success. Reporting and notifications are
 inactive in non-interactive/RPC mode. Reporting failures do not stop the agent.
 
-#### Reload Pi panes from tmux
+### Reload Pi panes from tmux
 
 `workmux pi reload` requests `/reload` in interactive Pi panes on the current
 tmux server, including sessions without a workmux sidebar. Pi needs `tmux` on
@@ -762,46 +753,9 @@ retry or simulated typing. `No reload handler` means the pane did not advertise
 support. If you updated the integration in an already-open Pi, run `/reload`
 there once to load it before using the binding.
 
-### OpenCode integration
+### Manual activity reporting
 
-Restart the local OpenCode TUI after installation/removal; it discovers the
-plugin automatically without npm dependencies or config entries. Busy/retry
-reports working, permission and question dialogs report attention, and idle after
-a run reports finished. Errors report attention; dismissing a dialog restores
-the underlying state. Startup idle does not trigger a completion notification.
-Subagents are ignored; multiple root sessions prefer attention, then working,
-then finished.
-
-Only the local, terminal-attached TUI is supported. Headless `run`, `serve`, `web`,
-`acp`, debug invocations, and remote-server attachment are not supported.
-
-### Codex and Claude Code integrations
-
-Codex discovers the personal `hooks.json` automatically. Restart Codex, enable
-hooks, and approve the workmux hooks in `/hooks`. Workmux never grants trust or
-changes `config.toml`; its hook groups are merged into any existing `hooks.json`.
-
-Claude Code auto-loads `skills/workmux` as the `workmux@skills-dir` plugin. This
-installation mode requires Claude Code 2.1.223 or newer. Run `/reload-plugins` or
-restart Claude Code after installation/removal. No marketplace registration or
-`settings.json` changes are needed. Do not also load this plugin with `--plugin-dir`,
-as that can duplicate its hooks.
-
-Both report working on user prompts/tool hooks, attention on permission requests
-and blocking questions, finished on `Stop`, and idle on session start/end.
-Claude also handles permission/elicitation notifications. Working resumes after a
-permission prompt at the next tool hook, not necessarily upon approval. Child
-agents are ignored. A stop event does not imply success and another hook may
-continue the run; errors without a corresponding hook event are not classified.
-
-These two integrations currently require **Linux procfs** to verify the harness's
-foreground terminal. Reporting and notifications are skipped for headless, remote,
-backgrounded, or redirected runs, or when the terminal cannot be verified.
-Hooks never approve permissions or block completion; reporting failures are ignored.
-
-### Other agent integrations
-
-Other harnesses can report state explicitly from their tmux content pane:
+Report activity explicitly from a tmux content pane:
 
 ```sh
 workmux agent state working
@@ -813,7 +767,7 @@ workmux agent state idle       # Clear the report
 Use `--pane PANE_ID` to target a pane and `--pid PID` to tie the report to the
 agent's lifetime. Only enabled sessions display reports. Working shows without
 an alert; attention and finished also require a bell or another monitored tmux
-alert. Bundled integrations send the bell automatically. Each pane has one
+alert. The Pi extension sends the bell automatically. Each pane has one
 report; the window's indicator aggregates its agents. Optional absolute `--root`
 metadata does not change sidebar placement.
 
@@ -822,7 +776,7 @@ metadata does not change sidebar placement.
 Sidebar reporting works without desktop notifications or passthrough. Desktop
 notifications require a terminal supporting **OSC 9 notifications**, permission
 in its settings and your desktop's notification settings, and an attached terminal.
-Integrations send a separate bell for tmux alerts, requiring `monitor-bell on`.
+The Pi extension sends a separate bell for tmux alerts, requiring `monitor-bell on`.
 
 Enable `allow-passthrough` as shown in the
 [config example](#optional-tmux-configuration): `on` allows visible panes only;
@@ -835,16 +789,10 @@ connection; no desktop forwarding is needed. Nested tmux is unsupported.
 
 ### Installation safety
 
-Install and uninstall manage only the listed workmux files or Codex hook groups,
-preserving unrelated files and settings. Reinstalling updates intact older copies;
-edited workmux content is a conflict and must be reconciled manually. Symlinked
-configuration directories are supported, but managed files cannot be symlinks.
-
-For Codex, unrelated hook edits and JSON reformatting do not prevent updates.
-Invalid or ambiguous JSON and edited workmux groups are left untouched. Uninstall
-removes verified workmux groups, deleting `hooks.json` only if nothing else remains.
-Remove manually added duplicate workmux hooks before installing; they are not
-adopted automatically.
+Install and uninstall manage only the Workmux Pi extension, preserving unrelated
+files and settings. Reinstalling updates intact older copies; edited workmux
+content is a conflict and must be reconciled manually. Symlinked configuration
+directories are supported, but the managed extension file cannot be a symlink.
 
 Disable other notification integrations yourself if they would cause duplicates.
 

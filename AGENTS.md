@@ -51,8 +51,8 @@
 - `workmux/git_status.py`: optional, local-only Git probes and nonblocking sidebar
   cache. Use saved session directories, preserve filenames as opaque porcelain
   records, and never fetch or take optional index locks.
-- `workmux/plugins.py`: explicit, safe installation/removal and status reporting
-  for bundled agent integrations, including checksum-verified JSON hook files.
+- `workmux/plugins.py`: explicit, safe installation/removal and read-only status
+  reporting for the checksum-verified Pi extension.
 - `workmux/teams.py`: launch a three-pane Pi team in a new window after the caller,
   resolve project launch profiles, and manage optional Linux worker replacement.
   Store role assignments as window metadata keyed by stable pane IDs; clearing
@@ -63,12 +63,9 @@
   state except for explicit mount rules; never fall back to plain Pi on failure.
 - `workmux/pi_reload.py`: one-shot requests to registered Pi runtimes using
   pane-scoped tmux options and a `wait-for` wakeup, never terminal input.
-- `workmux/agent_hooks.py`: best-effort Codex/Claude command-hook handling. Keep
-  hook stdout empty, preserve native decisions/trust, and verify the harness's
-  foreground terminal before reporting or sending terminal payloads.
-- `workmux/resources/`: bundled Pi/OpenCode lifecycle extensions and Codex/Claude
-  hook/plugin JSON. Use native events and root-session identity, not transcripts
-  or guesses from tool output. The reviewable Pi team guidance lives under
+- `workmux/resources/`: bundled Pi lifecycle extension. Use native events and
+  root-session identity, not transcripts or guesses from tool output. The
+  reviewable Pi team guidance lives under
   `workmux/resources/prompts/pi/team/` and is embedded at plugin install time.
 - `workmux/cli.py`: argument parsing, socket inference, and error reporting.
 - `workmux/completion.py`: opt-in Bash completion from the argparse parser.
@@ -194,12 +191,9 @@ python3 -m pip install -e .
 - The TypeScript notification tests use Node 24+ for native TypeScript loading.
   Without a suitable Node version they are skipped; check for skips when changing
   the extension. Node is not a workmux runtime dependency.
-- Optional native harness tests use temporary HOME/config/data/cache directories
-  and make no model calls. Validate plugin discovery, schemas, and native hook
-  trust without approving hooks or changing real harness settings. Discovery and
-  schema checks have been exercised with OpenCode 1.18.34, Codex 0.146.0, and
-  Claude Code 2.1.223 on Linux. Tests cover event payloads and private tmux state
-  reporting; model-backed end-to-end sessions have not been validated.
+- Pi extension tests cover event payloads and private tmux state reporting
+  without model calls or changes to real Pi settings. Model-backed end-to-end
+  sessions have not been validated.
 - Integration coverage has been exercised with tmux 3.8 on Linux; the pinned
   flake has been built and tested on `aarch64-linux`. Do not imply other
   tmux versions, platforms, or terminal notification implementations have been

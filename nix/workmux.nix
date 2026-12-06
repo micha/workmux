@@ -17,7 +17,7 @@ pkgs.python3Packages.buildPythonApplication {
         relative = pkgs.lib.removePrefix ((toString source) + "/") (toString path);
         packagePath = relative == "workmux" || pkgs.lib.hasPrefix "workmux/" relative;
         resourcePath = pkgs.lib.hasPrefix "workmux/resources/" relative &&
-          builtins.any (suffix: pkgs.lib.hasSuffix suffix relative) [ ".ts" ".mjs" ".json" ".md" ];
+          builtins.any (suffix: pkgs.lib.hasSuffix suffix relative) [ ".ts" ".md" ];
       in
       toString path == toString source ||
       relative == "pyproject.toml" || relative == "README.md" ||
@@ -54,24 +54,13 @@ pkgs.python3Packages.buildPythonApplication {
       agent_dir="$(mktemp -d)"
       trap 'rm -rf -- "$agent_dir"' EXIT
       cd "$agent_dir"
-      "$out/bin/workmux" install --agent-dir "$agent_dir" | grep -F 'not installed'
-      "$out/bin/workmux" install pi --agent-dir "$agent_dir"
+      "$out/bin/workmux" pi status --agent-dir "$agent_dir" | grep -F 'not installed:'
+      "$out/bin/workmux" pi install --agent-dir "$agent_dir"
       test -f "$agent_dir/extensions/workmux-notify.ts"
-      "$out/bin/workmux" install --agent-dir "$agent_dir" | grep -F 'installed'
-      "$out/bin/workmux" uninstall pi --agent-dir "$agent_dir"
+      "$out/bin/workmux" pi status --agent-dir "$agent_dir" | grep -E '^installed:'
+      "$out/bin/workmux" pi uninstall --agent-dir "$agent_dir"
       test ! -e "$agent_dir/extensions/workmux-notify.ts"
-      for harness in opencode codex claude; do
-        "$out/bin/workmux" install "$harness" --agent-dir "$agent_dir/$harness"
-        "$out/bin/workmux" install --agent-dir "$agent_dir/$harness" | grep -F 'installed'
-        case "$harness" in
-          opencode) test -f "$agent_dir/$harness/plugins/workmux-notify.js" ;;
-          codex) test -f "$agent_dir/$harness/hooks.json" ;;
-          claude)
-            test -f "$agent_dir/$harness/skills/workmux/.claude-plugin/plugin.json"
-            test -f "$agent_dir/$harness/skills/workmux/hooks/hooks.json" ;;
-        esac
-        "$out/bin/workmux" uninstall "$harness" --agent-dir "$agent_dir/$harness"
-      done
+      "$out/bin/workmux" pi status --agent-dir "$agent_dir" | grep -F 'not installed:'
     )
   '';
 }
