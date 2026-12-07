@@ -715,6 +715,17 @@ Run `/reload` in Pi after installing or uninstalling. Test with
 `/workmux-notify-test`, then switch away from your terminal within three seconds.
 Some terminals suppress desktop notifications while focused.
 
+Notifications identify the tmux session and `window.pane` location using the same
+pane label as the sidebar. For example, `✓ dml ✦ 2.2:∴teammate 1 · liaison`
+marks completion; `⚠ dml ✦ 2.2:∴teammate 1 · liaison — Approve deployment?`
+marks a blocking dialog. Errors and interruptions use `— Error` and
+`— Interrupted`; an untitled dialog uses `— Input needed`. Visible custom
+`pane-border-format` labels are expanded without running `#()` jobs, with styles
+removed; otherwise labels fall back to the pane title, then the window name.
+Outside tmux, or if its lookup fails, the location is `Pi (DIRECTORY)` using the
+working directory's basename. Notification text is sanitized and limited to 240
+characters. Location lookups never delay the native bell or blocking dialogs.
+
 Pi reports working during a run, attention while a blocking input dialog is open,
 and finished after retries and queued continuations settle. Closing a dialog
 returns to working; errors and interruptions report attention. Reloading restores

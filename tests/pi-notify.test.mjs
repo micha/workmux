@@ -40,6 +40,9 @@ const ctx = {
 };
 const fire = (name, event = {}, context = ctx) => handlers.get(name)(event, context);
 const state = () => calls.at(-1).args[2];
+// Prompt notifications are deliberately fire-and-forget; drain their short mock lookup.
+const flushNotifications = () => new Promise((resolve) => setImmediate(resolve));
+const wrapped = (payload) => `\x07\x1bPtmux;\x1b\x1b]9;${payload}\x07\x1b\\`;
 
 try {
   process.stdout.write = (chunk) => { output += chunk; return true; };
@@ -49,14 +52,14 @@ try {
   delete process.env.WORKMUX_TEAM_LAUNCH_ID;
   await fire("agent_start");
   await fire("agent_settled");
-  assert.equal(output, "\x07\x1b]9;Pi (example): Finished — ready for input\x07");
+  assert.equal(output, "\x07\x1b]9;✓ Pi (example)\x07");
   assert.equal(calls.length, 0); checks++;
 
   output = "";
   process.env.TMUX = "/tmp/test,1,0";
   process.env.TMUX_PANE = "%42";
   await fire("ui_prompt_start", { title: "Approve deployment?" });
-  assert.equal(output, "\x07\x1bPtmux;\x1b\x1b]9;Pi (example): Input needed — Approve deployment?\x07\x1b\\"); checks++;
+  assert.equal(output, wrapped("⚠ Pi (example) — Approve deployment?")); checks++;
 
   output = "";
   await fire("ui_prompt_start", { kind: "custom" });
@@ -90,9 +93,9 @@ try {
   assert.equal(calls.length, beforeNoTty); checks++;
   Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
 
-  for (const [outcome, expected, expectedState] of [["error", "stopped with an error", "attention"],
-                                                  ["aborted", "interrupted", "attention"],
-                                                  ["completed", "Finished", "finished"]]) {
+  for (const [outcome, expected, expectedState] of [["error", "⚠ Pi (example) — Error", "attention"],
+                                                  ["aborted", "⚠ Pi (example) — Interrupted", "attention"],
+                                                  ["completed", "✓ Pi (example)", "finished"]]) {
     output = "";
     await fire("agent_before_settle", { outcome });
     assert.equal(output, "");
@@ -105,7 +108,7 @@ try {
   await fire("agent_start");
   output = "";
   await fire("agent_settled");
-  assert.ok(output.includes("Finished"));
+  assert.equal(output, wrapped("✓ Pi (example)"));
   assert.equal(state(), "finished"); checks++;
 
   await fire("session_start");
@@ -186,6 +189,10 @@ async function policyChecks() {
   let verified = false;
   let failTeam = false;
   let roleWait;
+  let location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  let displayResult;
+  let rawDisplay;
+  const locationText = "dml ✦ 2.2:∴teammate 1 · liaison";
   const select = (membership) => {
     role = roles.includes(membership) ? membership : "lead";
     verified = roles.includes(membership);
@@ -233,10 +240,27 @@ async function policyChecks() {
           assert.deepEqual(args.slice(0, 6), ["-S", "/tmp/notification test ,;$socket",
             "display-message", "-p", "-t", pane]);
           assert.deepEqual(options, { timeout: 1000, maxBuffer: 4096 });
+          const format = args[6];
+          const needsLocation = format.includes("session_name");
+          const needsTeam = format.includes("@workmux_team_expected_launch");
+          assert.ok(needsLocation || needsTeam, "display lookup must have a purpose");
+          if (needsLocation) {
+            for (const field of ["session_name", "pane_title", "window_name"]) {
+              assert.ok(format.includes(`#{s/[\t\r\n]/ /:${field}}`), `${field}: sanitize real delimiters in tmux`);
+            }
+            assert.ok(format.includes("#{s/[\t\r\n]/ /;T:pane-border-format}"), "expand and sanitize border text in tmux");
+            assert.ok(format.includes("pane-border-status") && format.includes("pane_floating_flag"),
+              "only visible border text contributes to the label");
+          }
           if (roleWait) await roleWait;
           if (failTeam) throw new Error("tmux disappeared");
-          return { code: 0, stdout: verified
-            ? `0\t${launch}\t${launch}:${process.pid}\t1\t${metadata(role)}\n` : "" };
+          const fields = [
+            ...(needsLocation ? location : []),
+            ...(needsTeam ? verified
+              ? ["0", launch, `${launch}:${process.pid}`, "1", metadata(role)]
+              : ["0", "", "", "0", ""] : []),
+          ];
+          return { code: 0, stdout: rawDisplay ?? fields.join("\t") + "\n", ...displayResult };
         }
         return { code: 0, stdout: "" };
       },
@@ -278,13 +302,19 @@ async function policyChecks() {
       const effective = mode === "auto" ? verified ? "blocked" : "always" : mode;
       await status(rt, mode, effective);
       for (const outcome of ["completed", "aborted", "error"]) {
+        const beforeOutcomeQueries = queries(rt).length;
         await rt.fire("agent_start");
         output = "";
         await rt.fire("agent_before_settle", { outcome });
         assert.equal(output, "", "pre-settlement must not notify");
         await rt.fire("agent_settled");
-        desktop(effective === "always" || effective === "blocked" && outcome === "error",
-          `${membership}/${mode}/${outcome}`);
+        const allowed = effective === "always" || effective === "blocked" && outcome === "error";
+        desktop(allowed, `${membership}/${mode}/${outcome}`);
+        if (allowed) assert.equal(output, wrapped(outcome === "completed" ? `✓ ${locationText}`
+          : `⚠ ${locationText} — ${outcome === "error" ? "Error" : "Interrupted"}`));
+        assert.equal(queries(rt).length - beforeOutcomeQueries,
+          allowed || mode === "auto" && outcome !== "error" ? 1 : 0,
+          "one combined lookup at most; suppressed explicit outcomes do not query tmux");
         assert.equal(state(rt), outcome === "completed" ? "finished" : "attention");
         checks++;
       }
@@ -292,9 +322,13 @@ async function policyChecks() {
       output = "";
       const beforePromptQueries = queries(rt).length;
       const prompt = rt.fire("ui_prompt_start", { title: "Approve?" });
-      desktop(effective !== "never", `${membership}/${mode}/synchronous prompt`);
-      assert.equal(queries(rt).length, beforePromptQueries, "blocking prompts must not wait for a role lookup");
+      assert.equal(output, "\x07", "prompt bell is synchronous even when location is asynchronous");
       await prompt;
+      await flushNotifications();
+      desktop(effective !== "never", `${membership}/${mode}/prompt`);
+      if (effective !== "never") assert.equal(output, wrapped(`⚠ ${locationText} — Approve?`));
+      assert.equal(queries(rt).length - beforePromptQueries, effective !== "never" ? 1 : 0,
+        "a prompt uses one location-only lookup, with none under never");
       assert.equal(state(rt), "attention");
       output = "";
       await rt.fire("ui_prompt_end");
@@ -302,7 +336,8 @@ async function policyChecks() {
       assert.equal(state(rt), "working");
       checks++;
       if (membership === "ordinary" || mode !== "auto") {
-        assert.equal(queries(rt).length, 0, "no team probe is needed for an explicit policy or ordinary Pi");
+        assert.ok(queries(rt).every((call) => !call.args[6].includes("@workmux_team_expected_launch")),
+          "no team probe is needed for an explicit policy or ordinary Pi");
       }
     }
   }
@@ -363,6 +398,23 @@ async function policyChecks() {
   await status(rt, "auto", "always");
   checks++;
 
+  // Real Pi aborts skip agent_before_settle. event.aborted overrides a retained outcome.
+  for (const membership of ["ordinary", "claimed", ...roles]) {
+    select(membership);
+    for (const mode of modes) {
+      const aborted = runtime();
+      await aborted.command(mode);
+      await aborted.fire("agent_start");
+      output = "";
+      await aborted.fire("agent_settled", { aborted: true });
+      const allowed = mode === "always" || mode === "auto" && !verified;
+      desktop(allowed, `${membership}/${mode}/native aborted settlement`);
+      if (allowed) assert.equal(output, wrapped(`⚠ ${locationText} — Interrupted`));
+      assert.equal(state(aborted), "attention");
+      checks++;
+    }
+  }
+
   // The same policy gate applies outside tmux; only OSC wrapping/report targets differ.
   delete process.env.TMUX;
   delete process.env.TMUX_PANE;
@@ -374,13 +426,21 @@ async function policyChecks() {
       await direct.fire("agent_before_settle", { outcome });
       output = "";
       await direct.fire("agent_settled");
-      desktop(mode === "always" || mode === "auto" || mode === "blocked" && outcome === "error",
-        `direct/${mode}/${outcome}`);
+      const allowed = mode === "always" || mode === "auto" || mode === "blocked" && outcome === "error";
+      desktop(allowed, `direct/${mode}/${outcome}`);
+      if (allowed) assert.equal(output, `\x07\x1b]9;${outcome === "completed" ? "✓ Pi (example)"
+        : `⚠ Pi (example) — ${outcome === "error" ? "Error" : "Interrupted"}`}\x07`);
       assert.equal(output.includes("\x1bPtmux;"), false);
       assert.equal(direct.calls.length, 0);
       checks++;
     }
   }
+
+  const root = runtime();
+  output = "";
+  await root.fire("agent_settled", {}, { ...root.context, cwd: "/" });
+  assert.equal(output, "\x07\x1b]9;✓ Pi (/)\x07", "empty basename uses cwd itself");
+  checks++;
 
   // Preferences and diagnostic bypass must never weaken output/reporting mode and TTY guards.
   select("lead");
@@ -407,9 +467,13 @@ async function policyChecks() {
       checks++;
     }
     output = "";
+    const beforeDiagnostic = queries(guarded).length;
     await guarded.diagnostic();
     desktop(true, `${mode}/diagnostic bypass`);
-    assert.ok(output.includes("Notification test"));
+    assert.equal(output, wrapped(`${locationText} — Notification test`));
+    assert.equal(queries(guarded).length - beforeDiagnostic, 1);
+    assert.equal(queries(guarded).at(-1).args[6].includes("@workmux_team_expected_launch"), false,
+      "diagnostic bypass never needs team policy");
     checks++;
   }
 
@@ -443,8 +507,8 @@ async function policyChecks() {
   releaseCaptured();
   await capturedSettlement;
   desktop(true, "unverified auto after overlapping outcome mutation");
-  assert.ok(output.includes("Finished — ready for input"));
-  assert.equal(output.includes("stopped with an error"), false);
+  assert.equal(output, wrapped(`✓ ${locationText}`));
+  assert.equal(output.includes("Error"), false);
   assert.deepEqual(captured.calls.filter((call) => call.command === "workmux").map((call) => call.args[2]),
     ["working", "finished"]);
   roleWait = undefined;
@@ -457,4 +521,159 @@ async function policyChecks() {
   desktop(true, "failed membership check restores ordinary auto notifications");
   failTeam = false;
   checks++;
+
+  // Location is a live tmux display identity, not cwd, Pi's session name, or the role environment.
+  select("ordinary");
+  const located = runtime();
+  await located.command("always");
+  for (const [session, title, border, window, expected] of [
+    ["dml", "Process title", "#[fg=blue]∴teammate 1 · liaison#[default]", "task", "dml ✦ 2.2:∴teammate 1 · liaison"],
+    ["dml", "Real title", '2#[default] "Real title"', "task", "dml ✦ 2.2:Real title"],
+    ["dml", "Real title", '#[reverse]2#[default] "Real title"', "task", "dml ✦ 2.2:Real title"],
+    ["dml", "Real title", '2#[default] "Real title"#[align=right]#[range=control|2]X#[norange]', "task", "dml ✦ 2.2:Real title"],
+    ["dml", "Real title", '#[reverse]2#[default] "Real title"#[align=right]#[range=control|2]X', "task", "dml ✦ 2.2:Real title"],
+    ["dml", "  trimmed title  ", "", "task", "dml ✦ 2.2:trimmed title"],
+    ["dml", "", "#[fg=red]  #[default]", "  window fallback  ", "dml ✦ 2.2:window fallback"],
+    ["dml", "\x00\x07\x9f", "#[fg=red]\x1b#[default]", " window fallback ", "dml ✦ 2.2:window fallback"],
+    ["dml", "ignored", "#[fg=red]##[literal] ##hash#[default]", "task", "dml ✦ 2.2:#[literal] #hash"],
+    [" d\x1bml\x00 ", "ignored", " label\x07\x9f  text ", "task", "d ml ✦ 2.2:label text"],
+    ["dml", "", "", "", "dml ✦ 2.2"],
+    ["", "", "", "", "2.2"],
+    ["", "title", "", "", "2.2:title"],
+  ]) {
+    location = [session, "2", "2", title, border, window];
+    output = "";
+    await located.fire("agent_settled");
+    assert.equal(output, wrapped(`✓ ${expected}`), `pane label: ${JSON.stringify([title, border, window])}`);
+    checks++;
+  }
+
+  location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  for (const [title, expected] of [
+    [undefined, "Input needed"], ["", "Input needed"], [" \t\r\n\x00\x07\x1b\x7f\x9f ", "Input needed"],
+    ["  Approve\n\t deployment?  ", "Approve deployment?"],
+    ["Do\x1b]9;not inject\x07\x9b this", "Do ]9;not inject this"],
+  ]) {
+    output = "";
+    await located.fire("ui_prompt_start", { title });
+    await flushNotifications();
+    assert.equal(output, wrapped(`⚠ ${locationText} — ${expected}`));
+    assert.equal((output.match(/\x1b/g) ?? []).length, 4, "no injected escapes");
+    await located.fire("ui_prompt_end");
+    checks++;
+  }
+
+  // Bounded payloads are sanitized after composition, including long locations/cwd and titles.
+  for (const longField of ["session", "border", "prompt", "cwd"]) {
+    location = [longField === "session" ? "s".repeat(400) : "dml", "2", "2", "title",
+      longField === "border" ? "b".repeat(400) : "label", "window"];
+    const context = { ...located.context, cwd: longField === "cwd" ? `/work/${"c".repeat(400)}` : ctx.cwd };
+    if (longField === "cwd") delete process.env.TMUX;
+    output = "";
+    if (longField === "prompt") {
+      await located.fire("ui_prompt_start", { title: "p".repeat(400) }, context);
+      await flushNotifications();
+    } else await located.fire("agent_settled", {}, context);
+    const payload = /\x1b(?:\x1b)?\]9;([^\x07]*)\x07/.exec(output)?.[1];
+    assert.ok(payload, "OSC has a text payload");
+    assert.equal(payload.length, 240, `final ${longField} payload is capped`);
+    assert.doesNotMatch(payload, /[\x00-\x1f\x7f-\x9f]/);
+    process.env.TMUX = "/tmp/notification test ,;$socket,1,0";
+    checks++;
+  }
+
+  location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  const goodRow = location.join("\t") + "\n";
+  for (const [name, result, raw, throws] of [
+    ["nonzero", { code: 1 }, goodRow, false],
+    ["timed out", { code: 143, killed: true }, goodRow, false],
+    ["killed success", { killed: true }, goodRow, false],
+    ["truncated success", { truncated: true }, goodRow, false],
+    ["missing executable", undefined, undefined, true],
+    ["empty", undefined, "", false],
+    ["too few fields", undefined, "dml\t2\t2", false],
+    ["extra fields", undefined, goodRow.trimEnd() + "\textra\n", false],
+    ["extra row", undefined, goodRow + goodRow, false],
+    ["embedded LF", undefined, goodRow.replace("dml", "d\nml"), false],
+    ["embedded CR", undefined, goodRow.replace("dml", "d\rml"), false],
+    ["bad window index", undefined, goodRow.replace("\t2\t", "\tbad\t"), false],
+    ["bad pane index", undefined, ["dml", "2", "-1", "title", "label", "window"].join("\t"), false],
+    ["missing index", undefined, ["dml", "", "2", "title", "label", "window"].join("\t"), false],
+  ]) {
+    displayResult = result;
+    rawDisplay = raw;
+    failTeam = throws;
+    output = "";
+    await located.fire("agent_settled");
+    assert.equal(output, wrapped("✓ Pi (example)"), `${name}: fallback is best-effort`);
+    assert.equal(state(located), "finished", `${name}: reports still work`);
+    checks++;
+  }
+  displayResult = undefined;
+  rawDisplay = undefined;
+  failTeam = false;
+
+  // Malformed location fields invalidate a combined snapshot even if its team suffix is valid.
+  select("lead");
+  const malformedCombined = runtime();
+  rawDisplay = ["dml", "bad", "2", "title", "label", "window", "0", launch,
+    `${launch}:${process.pid}`, "1", metadata(role)].join("\t") + "\n";
+  output = "";
+  await malformedCombined.fire("agent_settled");
+  assert.equal(output, wrapped("✓ Pi (example)"), "invalid combined row must not authorize notification suppression");
+  assert.equal(queries(malformedCombined).length, 1);
+  assert.equal(state(malformedCombined), "finished");
+  rawDisplay = undefined;
+  select("ordinary");
+  checks++;
+
+  // Only a valid interactive pane target authorizes the bounded display lookup.
+  for (const [tmux, pane, hasUI] of [
+    [undefined, "%42", true], ["relative,1,0", "%42", true],
+    ["/tmp/sock,1", "%42", true], ["/tmp/sock,1,0\n", "%42", true],
+    ["/tmp/sock,1,0", undefined, true], ["/tmp/sock,1,0", "%42\n", true],
+    ["/tmp/sock,1,0", "42", true], ["/tmp/sock,1,0", "%42", false],
+  ]) {
+    if (tmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = tmux;
+    if (pane === undefined) delete process.env.TMUX_PANE;
+    else process.env.TMUX_PANE = pane;
+    const before = queries(located).length;
+    output = "";
+    await located.fire("agent_settled", {}, { ...located.context, hasUI });
+    assert.equal(output, tmux ? wrapped("✓ Pi (example)") : "\x07\x1b]9;✓ Pi (example)\x07");
+    assert.equal(queries(located).length, before, "invalid target never spawns a display query");
+    checks++;
+  }
+
+  // Prompts do not return/await the OSC promise. They report attention immediately,
+  // handle lookup rejection, and recheck mode/TTY before writing delayed bytes.
+  select("ordinary");
+  for (const guard of ["none", "mode", "tty", "failure"]) {
+    const pendingPrompt = runtime();
+    await pendingPrompt.command("always");
+    await pendingPrompt.fire("agent_start");
+    let releasePrompt;
+    roleWait = new Promise((resolve) => { releasePrompt = resolve; });
+    let returned = false;
+    output = "";
+    const prompt = Promise.resolve(pendingPrompt.fire("ui_prompt_start", { title: "Review?" }))
+      .then(() => { returned = true; });
+    assert.equal(output, "\x07", "a slow display query never delays native BEL");
+    await flushNotifications();
+    assert.equal(returned, true, "prompt handler finishes while location lookup is pending");
+    assert.equal(state(pendingPrompt), "attention", "attention is published before lookup resolves");
+    if (guard === "mode") pendingPrompt.context.mode = "rpc";
+    if (guard === "tty") Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+    if (guard === "failure") failTeam = true;
+    releasePrompt();
+    await prompt;
+    await flushNotifications();
+    assert.equal(output, guard === "none" ? wrapped(`⚠ ${locationText} — Review?`)
+      : guard === "failure" ? wrapped("⚠ Pi (example) — Review?") : "\x07");
+    roleWait = undefined;
+    failTeam = false;
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    checks++;
+  }
 }

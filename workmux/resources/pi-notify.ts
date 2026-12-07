@@ -13,26 +13,13 @@ function clean(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
-function notify(ctx: ExtensionContext, message: string, desktop: boolean | Promise<boolean> = true): void | Promise<void> {
-  // Do not corrupt JSON/RPC/print output or notify from headless subagents.
+function emitDesktop(ctx: ExtensionContext, message: string): void {
+  // A lookup may finish after Pi has left the TUI or lost its terminal.
   if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
-
-  const text = clean(`Pi (${basename(ctx.cwd) || ctx.cwd}): ${message}`);
-  const osc = `\x1b]9;${text}\x07`;
-  const sequence = process.env.TMUX
+  const osc = `\x1b]9;${clean(message)}\x07`;
+  process.stdout.write(process.env.TMUX
     ? `\x1bPtmux;${osc.replace(/\x1b/g, "\x1b\x1b")}\x1b\\`
-    : osc;
-
-  // The separate BEL sets tmux's window alert; BEL inside OSC only terminates it.
-  // Policy gates only OSC: never delay the native alert for a team lookup.
-  if (typeof desktop === "boolean") {
-    process.stdout.write(`\x07${desktop ? sequence : ""}`);
-  } else {
-    process.stdout.write("\x07");
-    return desktop.then((enabled) => {
-      if (enabled && ctx.mode === "tui" && process.stdout.isTTY) process.stdout.write(sequence);
-    });
-  }
+    : osc);
 }
 
 function interactiveTmuxTarget(ctx: ExtensionContext): { pane: string; socket: string } | undefined {
@@ -57,29 +44,72 @@ function teamLaunchId(): string | undefined {
   if (launch && /^[0-9a-f]{32}$/.exec(launch)?.[0] === launch) return launch;
 }
 
-async function activeTeamRole(pi: ExtensionAPI, ctx: ExtensionContext): Promise<TeamRole | undefined> {
+type TeamClaim = { role: TeamRole; launch: string };
+
+function teamClaim(): TeamClaim | undefined {
   const role = teamRoles.find((candidate) => candidate === process.env.WORKMUX_TEAM_ROLE);
   const launch = teamLaunchId();
-  const target = interactiveTmuxTarget(ctx);
-  if (!role || !launch || !target) return;
+  if (role && launch) return { role, launch };
+}
+
+const paneBorderVisible = "#{?#{m:*-floating,#{pane-border-status}},#{pane_floating_flag},#{!=:#{pane-border-status},off}}";
+// Real tab/CR/LF characters in every free-text substitution protect the row's
+// field boundaries. T expands the border in pane context without running #() jobs.
+const locationFields = ["#{s/[\t\r\n]/ /:session_name}", "#{window_index}", "#{pane_index}",
+  "#{s/[\t\r\n]/ /:pane_title}", `#{?${paneBorderVisible},#{s/[\t\r\n]/ /;T:pane-border-format},}`,
+  "#{s/[\t\r\n]/ /:window_name}"];
+
+function paneLabel(index: string, title: string, border: string, window: string): string {
+  // Match core._agent_title(): the stock border repeats the pane index/title
+  // and may append mouse controls. Doubled hashes escape literal style markers.
+  const stock = `${index}#[default] "${title}"`;
+  const base = border.trim().replace(/^#\[reverse\]/, "");
+  const plain = base === stock || base.startsWith(`${stock}#[align=right]#[range=control|`)
+    ? title : border.replace(/##|#\[[^\]]*\]/g, (match) => match === "##" ? "#" : "");
+  return clean(plain) || clean(title) || clean(window);
+}
+
+async function paneSnapshot(pi: ExtensionAPI, target: { pane: string; socket: string },
+                            location: boolean, claim?: TeamClaim): Promise<{ location?: string; role?: TeamRole }> {
   const { socket, pane } = target;
-  // Recheck at each run: clear, pane moves and manual respawns can invalidate
-  // the startup environment. Use the team's pane IDs rather than display labels.
-  const format = ["#{pane_dead}", `#{${expectedLaunchOption}}`, `#{${teamRegistrationOption}}`,
-    `#{m:*${launch}*,#{pane_start_command}}`, "#{@workmux-team}"].join("\t");
+  const fields = location ? [...locationFields] : [];
+  if (claim) fields.push("#{pane_dead}", `#{${expectedLaunchOption}}`, `#{${teamRegistrationOption}}`,
+    `#{m:*${claim.launch}*,#{pane_start_command}}`, "#{@workmux-team}");
+  const snapshot: { location?: string; role?: TeamRole } = {};
   try {
-    const result = await pi.exec("tmux", ["-S", socket, "display-message", "-p", "-t", pane, format],
+    const result = await pi.exec("tmux", ["-S", socket, "display-message", "-p", "-t", pane, fields.join("\t")],
       { timeout: 1000, maxBuffer: 4096 });
-    if (result.code !== 0) return;
-    const [dead, expected, registration, marker, metadata] = result.stdout.split("\t");
-    if (dead !== "0" || expected !== launch || registration !== `${launch}:${process.pid}` || marker !== "1") return;
-    const ids = JSON.parse(metadata)?.panes;
-    if (Array.isArray(ids) && ids.length === teamRoles.length && new Set(ids).size === ids.length &&
-        ids.every((id) => typeof id === "string" && /^%[0-9]+$/.exec(id)?.[0] === id) &&
-        ids[teamRoles.indexOf(role)] === pane) return role;
+    if (result.code !== 0 || result.killed || result.truncated) return snapshot;
+    const row = result.stdout.replace(/\n$/, "");
+    const values = row.split("\t");
+    if (values.length !== fields.length || /[\r\n]/.test(row)) return snapshot;
+    if (location) {
+      const [session, windowIndex, paneIndex, title, border, window] = values.splice(0, locationFields.length);
+      if (!/^[0-9]+$/.test(windowIndex) || !/^[0-9]+$/.test(paneIndex)) return snapshot;
+      const label = paneLabel(paneIndex, title, border, window);
+      const name = clean(session);
+      snapshot.location = `${name ? `${name} ✦ ` : ""}${windowIndex}.${paneIndex}${label ? `:${label}` : ""}`;
+    }
+    if (claim) {
+      // Recheck live pane IDs and registration: startup environment alone is
+      // invalid after team clear, a pane move, or a manual respawn.
+      const [dead, expected, registration, marker, metadata] = values;
+      if (dead !== "0" || expected !== claim.launch || registration !== `${claim.launch}:${process.pid}` || marker !== "1") return snapshot;
+      const ids = JSON.parse(metadata)?.panes;
+      if (Array.isArray(ids) && ids.length === teamRoles.length && new Set(ids).size === ids.length &&
+          ids.every((id) => typeof id === "string" && /^%[0-9]+$/.exec(id)?.[0] === id) &&
+          ids[teamRoles.indexOf(claim.role)] === pane) snapshot.role = claim.role;
+    }
   } catch {
-    // Missing server, moved/closed pane or invalid metadata: no team guidance.
+    // Missing server, timeout, moved/closed pane or invalid metadata: use fallback.
   }
+  return snapshot;
+}
+
+async function activeTeamRole(pi: ExtensionAPI, ctx: ExtensionContext): Promise<TeamRole | undefined> {
+  const claim = teamClaim();
+  const target = interactiveTmuxTarget(ctx);
+  if (claim && target) return (await paneSnapshot(pi, target, false, claim)).role;
 }
 
 async function registerTeamWorker(pi: ExtensionAPI, ctx: ExtensionContext, reason: string): Promise<void> {
@@ -291,15 +321,27 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  function desktopEnabled(ctx: ExtensionContext, kind: "prompt" | typeof outcome): boolean | Promise<boolean> {
-    if (notificationMode === "never") return false;
-    if (notificationMode === "always") return true;
-    // Both auto policies include prompts/errors. Keep blocking prompts synchronous.
-    if (kind === "prompt" || kind === "error") return true;
-    if (notificationMode === "blocked") return false;
-    // No environment claim alone authorizes the team default. This also returns
-    // without spawning tmux for ordinary Pi sessions or non-interactive modes.
-    return activeTeamRole(pi, ctx).then((role) => !role);
+  function notify(ctx: ExtensionContext, kind: "prompt" | "diagnostic" | typeof outcome,
+                  title?: string): void | Promise<void> {
+    // Never corrupt JSON/RPC/print output or ring from headless subagents.
+    if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
+    // BEL sets tmux's native window alert; BEL inside OSC only terminates it.
+    // Ring synchronously, before any policy/location lookup or state reporting.
+    process.stdout.write("\x07");
+    const settled = kind === "completed" || kind === "aborted";
+    if (kind !== "diagnostic" && (notificationMode === "never" || notificationMode === "blocked" && settled)) return;
+    const fallback = `Pi (${basename(ctx.cwd) || ctx.cwd})`;
+    const message = (location: string) => kind === "completed" ? `✓ ${location}`
+      : kind === "diagnostic" ? `${location} — Notification test`
+      : `⚠ ${location} — ${kind === "error" ? "Error" : kind === "aborted" ? "Interrupted" : clean(title ?? "") || "Input needed"}`;
+    const target = interactiveTmuxTarget(ctx);
+    if (!target) return emitDesktop(ctx, message(fallback));
+    // Auto completion/interruption needs live membership and the location, so
+    // obtain both in one bounded display-message, never two separate queries.
+    const claim = notificationMode === "auto" && settled ? teamClaim() : undefined;
+    return paneSnapshot(pi, target, true, claim).then((snapshot) => {
+      if (!snapshot.role) emitDesktop(ctx, message(snapshot.location ?? fallback));
+    });
   }
 
   pi.registerCommand("workmux-notifications", {
@@ -377,7 +419,8 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("ui_prompt_start", (event, ctx) => {
     promptOpen = true;
-    notify(ctx, event.title ? `Input needed — ${event.title}` : "Input needed", desktopEnabled(ctx, "prompt"));
+    // Prompt lifecycle handlers must not wait for a slow location lookup.
+    void notify(ctx, "prompt", event.title);
     if (active) return report(ctx, "attention");
   });
 
@@ -388,17 +431,12 @@ export default function (pi: ExtensionAPI) {
 
   // A text question in the final reply also lands here. Don't guess completion
   // from punctuation: a settled run means Pi is ready for the user's next turn.
-  pi.on("agent_settled", (_event, ctx) => {
-    // UI events and later runs may overlap a role lookup. Capture this run's
-    // outcome and enqueue its unchanged state report before awaiting anything.
-    const settledOutcome = outcome;
-    const message = settledOutcome === "error"
-      ? "Agent stopped with an error — attention needed"
-      : settledOutcome === "aborted"
-        ? "Agent interrupted — ready for input"
-        : "Finished — ready for input";
+  pi.on("agent_settled", (event, ctx) => {
+    // Aborted runs can skip agent_before_settle. Capture this run's outcome
+    // and enqueue its unchanged state report before awaiting any lookup.
+    const settledOutcome = event.aborted ? "aborted" : outcome;
     active = false;
-    const notification = notify(ctx, message, desktopEnabled(ctx, settledOutcome));
+    const notification = notify(ctx, settledOutcome);
     const state = report(ctx, settledOutcome === "completed" ? "finished" : "attention");
     return notification ? Promise.all([notification, state]).then(() => {}) : state;
   });
@@ -409,7 +447,7 @@ export default function (pi: ExtensionAPI) {
       if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
       ctx.ui.notify("Switch away from your terminal; notification in 3 seconds", "info");
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      notify(ctx, "Notification test");
+      await notify(ctx, "diagnostic");
     },
   });
 }
