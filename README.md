@@ -171,12 +171,35 @@ Click a session in the sidebar if tmux mouse support is enabled. The current
 session is bold and marked with `›` next to the status gutter. When exactly one
 client is attached to the current session, `-` marks the listed session that
 `switch-client -l` would return to. Other sessions and their child rows are
-dimmed, but the `-` and gutter symbols stay undimmed. Tree branches are always
-dimmed. Selection restores the destination session's selected window.
+dimmed, but the `-` and gutter symbols stay undimmed. Tree branches and
+continuation guides are always dim, never bold. Selection restores the
+destination session's selected window.
 
 Sessions are ordered by session name and labeled `<index>:<session-name>`,
 for example `1:workmux`. These 1-based positions can change when sessions are
 added, removed, or renamed; they are not tmux session IDs.
+
+A name such as `acme/api` appears beneath a dim `acme` group header, labeled
+`<index>:api`. Only the first `/` splits the name: `acme/api/staging` keeps
+`api/staging` as its label. Names without a slash, or with an empty group or
+remainder (`/api` or `acme/`), stay flat. Grouping preserves session order and
+numbering, repeating a header if its group appears again after other sessions.
+A blank line separates each grouped tree from adjacent groups or flat sessions.
+Headers have no index, status symbol, or navigation marker.
+
+```text
+  acme
+ ›├ 1:api
+↑ │ └ ⎇ backend
+  └ 2:web
+♥   └ ✦ 1.0:build
+
+  3:notes
+```
+
+Headers and separator lines cannot be selected: keyboard navigation skips them
+and clicking one does nothing. When there is room, scrolling to a group's first
+session also keeps its header visible.
 
 With `focus-events` off (tmux's default), focus the sidebar using ordinary pane
 navigation, then use Up/Down or j/k and Enter. Escape/q returns to the previous

@@ -42,9 +42,20 @@ class SidebarRow:
     git_status: GitStatus | None = None
     directory: str | None = None
     pane: str | None = None
+    prefix: str = ""
+    header: bool = False
+    spacer: bool = False
+
+    @property
+    def selectable(self) -> bool:
+        return not self.header and not self.spacer
 
     @property
     def key(self) -> tuple[str, str | None]:
+        if self.spacer:
+            return f"spacer:{self.session}", None
+        if self.header:
+            return f"group:{self.session}", None
         return self.session, ("checkout:" + self.directory if self.directory is not None
                               else self.pane or self.window)
 
@@ -77,10 +88,22 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
     for window in windows:
         if window.state in SIDEBAR_INDICATORS:
             children.setdefault(window.session, []).append(window)
+    names = []
+    for session in sessions:
+        group, separator, name = session.name.partition("/")
+        names.append((group, name) if group and separator and name else ("", session.name))
     rows = []
-    for position, session in enumerate(sessions, 1):
-        rows.append(SidebarRow(session.id, None, f"{position}:{_label(session.name)}",
-                               git_status=git_statuses.get(session.id)))
+    for index, session in enumerate(sessions):
+        group, name = names[index]
+        if index > 0 and group != names[index - 1][0]:
+            rows.append(SidebarRow(session.id, None, "", spacer=True))
+        if group and (index == 0 or names[index - 1][0] != group):
+            rows.append(SidebarRow(session.id, None, _label(group), header=True))
+        continues = bool(group and index + 1 < len(sessions) and names[index + 1][0] == group)
+        prefix = ("├ " if continues else "└ ") if group else ""
+        rows.append(SidebarRow(session.id, None, f"{prefix}{index + 1}:{_label(name)}",
+                               git_status=git_statuses.get(session.id), prefix=prefix))
+        child_prefix = ("│ " if continues else "  ") if group else ""
         directories = tuple(sorted(set(checkouts.get(session.id, ()))))
         entries = [agent for window in sorted(children.get(session.id, []), key=lambda window: window.index)
                    for agent in window.agents or (window,)]
@@ -90,12 +113,14 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
             branch = "└" if last else "├"
             name = Path(directory).name
             window = checkout_windows.get((session.id, directory))
-            rows.append(SidebarRow(session.id, window, f"{branch} ⎇ {_label(name)}",
-                                   git_status=git_statuses.get(directory), directory=directory))
+            prefix = f"{child_prefix}{branch} "
+            rows.append(SidebarRow(session.id, window, f"{prefix}⎇ {_label(name)}",
+                                   git_status=git_statuses.get(directory), directory=directory, prefix=prefix))
         for index, window in enumerate(entries):
             branch = "└" if index == len(entries) - 1 else "├"
-            text = f"{branch} {_window_label(window)}"
-            rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane))
+            prefix = f"{child_prefix}{branch} "
+            text = f"{prefix}{_window_label(window)}"
+            rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane, prefix=prefix))
     return rows
 
 
@@ -198,6 +223,11 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
              colors: dict[str, int], *, session_marker: str = " ", working_resting: bool = False,
              branch_italic: int = 0) -> None:
     """Draw labels, status, and navigation marks with their own attributes."""
+    if row.spacer:
+        return
+    if row.header:
+        draw_text(screen, position, f"  {row.text}", curses.A_DIM)
+        return
     state = row.state or ""
     indicator = SIDEBAR_INDICATORS.get(state, "")
     color = state
@@ -218,8 +248,11 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
     # Restyle surviving marks without overwriting the ellipsis in very narrow panes.
     if session_marker != " " and drawn[1:2] == session_marker and attribute & curses.A_DIM:
         draw_text(screen, position, session_marker, attribute & ~curses.A_DIM, x=1)
-    if (row.window is not None or row.directory is not None) and drawn[2:3] in ("├", "└"):
-        draw_text(screen, position, drawn[2], attribute | curses.A_DIM, x=2)
+    for index, guide in enumerate(row.prefix):
+        column = index + 2
+        if guide in ("│", "├", "└") and drawn[column:column + 1] == guide:
+            draw_text(screen, position, guide, (attribute & curses.A_REVERSE) | curses.A_DIM,
+                      x=column)
     if indicator and drawn[:1] == indicator:
         gutter = (attribute & ~curses.A_DIM) | colors.get(color, 0)
         if state == "working":
@@ -282,8 +315,8 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                             new_rows = sidebar_rows(*inputs)
                             if new_rows != rows:
                                 rows = new_rows
-                                keys = [row.key for row in rows]
-                                indexes = {key: index for index, key in enumerate(keys)}
+                                keys = [row.key for row in rows if row.selectable]
+                                indexes = {row.key: index for index, row in enumerate(rows) if row.selectable}
                                 rows_changed = True
                     snapshot_error = ""
                 except WorkmuxError as error:
@@ -309,7 +342,7 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
 
             if selected_key not in indexes or (not pane.active and (pane != previous_pane or rows_changed)):
                 current = next((row.key for row in rows
-                                if row.session == pane.session and row.window == pane.window
+                                if row.selectable and row.session == pane.session and row.window == pane.window
                                 and row.directory is None), (pane.session, pane.window))
                 checkout = next((row.key for row in rows
                                  if row.directory and row.session == pane.session and row.window == pane.window), None)
@@ -324,6 +357,8 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
             offset = scroll_offset(offset, 0, len(rows), visible_rows)
             if follow_selection:
                 offset = visible_offset(index, offset, visible_rows)
+                if visible_rows > 1 and index > 0 and rows[index - 1].header:
+                    offset = min(offset, index - 1)
             visible = rows[offset:offset + visible_rows]
             working_resting = False
             if any(row.state == "working" for row in visible):
@@ -336,10 +371,14 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
             if view != displayed:
                 screen.erase()
                 for position, row in enumerate(visible):
-                    session_row = row.window is None and row.directory is None
+                    session_row = row.selectable and row.window is None and row.directory is None
                     current = row.session == pane.session and (session_row or row.window == pane.window)
                     attribute = curses.A_REVERSE if row.key == highlight else 0
-                    if row.session != pane.session:
+                    if row.spacer:
+                        attribute = 0
+                    elif row.header:
+                        attribute = curses.A_DIM
+                    elif row.session != pane.session:
                         attribute |= curses.A_DIM
                     elif current or row.state in ("attention", "alert"):
                         attribute |= curses.A_BOLD
@@ -355,10 +394,10 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
             key = screen.getch()
             destination = None
             if key in (curses.KEY_UP, ord("k")) and keys:
-                selected_key = keys[(index - 1) % len(keys)]
+                selected_key = keys[(keys.index(selected_key) - 1) % len(keys)]
                 follow_selection = True
             elif key in (curses.KEY_DOWN, ord("j")) and keys:
-                selected_key = keys[(index + 1) % len(keys)]
+                selected_key = keys[(keys.index(selected_key) + 1) % len(keys)]
                 follow_selection = True
             elif key == curses.KEY_RESIZE:
                 displayed = None
@@ -378,7 +417,7 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                     follow_selection = False
                 elif 0 <= x < width and 1 <= y < 1 + visible_rows and 0 <= clicked < len(rows) and buttons & (
                     curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED
-                ):
+                ) and rows[clicked].selectable:
                     destination = rows[clicked]
                     selected_key = destination.key
                     follow_selection = True

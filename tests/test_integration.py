@@ -89,6 +89,39 @@ class TmuxIntegrationTests(unittest.TestCase):
         sidebar = next(pane for pane in self.tmux.panes(content.window) if pane.sidebar)
         return session, content, sidebar
 
+    def test_slash_sessions_render_group_tree_and_navigation_skips_headers(self):
+        first, _, _ = self.session('adzerk/ds-1141')
+        middle, content, sidebar = self.session('micha/dml')
+        last, _, _ = self.session('micha/workmux')
+        self.tmux.run('select-pane', '-t', content.id, '-T', 'group-agent')
+        self.tmux.report_agent_state(content.id, 'working', os.getpid())
+        self.attach(middle)
+
+        def tree_visible():
+            lines = self.tmux.run('capture-pane', '-p', '-t', sidebar.id).splitlines()
+            if '  adzerk' not in lines:
+                return False
+            start = lines.index('  adzerk')
+            block = lines[start:start + 7]
+            return (len(block) == 7
+                    and block[:5] == ['  adzerk', '  └ 1:ds-1141', '', '  micha', ' ›├ 2:dml']
+                    and block[5].startswith('♥ │ └ ✦ ') and block[5].endswith('group-agent')
+                    and block[6] == '  └ 3:workmux')
+
+        eventually(tree_visible, 'slash-delimited sessions did not render a grouped tree')
+        self.assertEqual([session.id for session in self.tmux.sessions()], [first, middle, last])
+        self.tmux.toggle_sidebar(content.id)
+        # The first Down leaves the current agent for the next session, not a header.
+        self.tmux.run('send-keys', '-t', sidebar.id, 'Down', 'Enter')
+        eventually(lambda: self.tmux.run('display-message', '-p', '-F', '#{client_session}') == 'micha/workmux',
+                   'grouped session navigation did not target the next session')
+        last_content = self.tmux.pane(last + ':')
+        last_sidebar = next(pane for pane in self.tmux.panes(last_content.window) if pane.sidebar)
+        self.tmux.toggle_sidebar(last_content.id)
+        self.tmux.run('send-keys', '-t', last_sidebar.id, 'Down', 'Enter')
+        eventually(lambda: self.tmux.run('display-message', '-p', '-F', '#{client_session}') == 'adzerk/ds-1141',
+                   'wrapped navigation selected a group header instead of the first session')
+
     @unittest.skipUnless(shutil.which("git"), "Git is optional")
     def test_sidebar_git_status_tracks_session_directory(self):
         directory = Path(self.temporary.name) / "repo space; $literal"

@@ -268,7 +268,7 @@ class SidebarTreeTests(unittest.TestCase):
                                   curses.COLOR_BLUE, amber, curses.COLOR_RED])
 
     def test_only_the_filled_heart_dims_between_beats(self):
-        row = SidebarRow("$1", "@1", "└ ✦ 1:build", "working")
+        row = SidebarRow("$1", "@1", "└ ✦ 1:build", "working", prefix="└ ")
         for attribute in (curses.A_BOLD, curses.A_REVERSE | curses.A_DIM):
             for resting in (False, True):
                 with self.subTest(attribute=attribute, resting=resting):
@@ -278,26 +278,29 @@ class SidebarTreeTests(unittest.TestCase):
                     gutter = (attribute & curses.A_REVERSE) | 256 | (curses.A_DIM if resting else 0)
                     self.assertEqual([call.args for call in screen.addstr.call_args_list], [
                         (2, 0, "♥ └ ✦ 1:build", attribute),
-                        (2, 2, "└", attribute | curses.A_DIM),
+                        (2, 2, "└", (attribute & curses.A_REVERSE) | curses.A_DIM),
                         (2, 0, "♥", gutter),
                     ])
 
     def test_agent_status_uses_gutter_without_changing_title_or_spark(self):
         for state, indicator in (('working', '♥'), ('attention', '▲'), ('finished', '▲')):
-            for prefix in ('└', '│  └', '   └'):
+            for prefix in ('└', '│ └', '  └'):
                 with self.subTest(state=state, prefix=prefix):
                     screen = Mock()
                     screen.getmaxyx.return_value = (20, 80)
                     # A title containing status symbols must be rendered verbatim.
                     text = f'{prefix} ✦ 2.1:♥ ▲ title'
-                    row = SidebarRow('$1', '@1', text, state, pane='%7')
+                    row = SidebarRow('$1', '@1', text, state, pane='%7', prefix=prefix + ' ')
                     draw_row(screen, 2, row, curses.A_REVERSE | curses.A_DIM,
                              {state: 256}, working_resting=True)
                     self.assertEqual(screen.addstr.call_args_list[0].args,
                                      (2, 0, f'{indicator} {text}', curses.A_REVERSE | curses.A_DIM))
                     gutter = curses.A_REVERSE | 256 | (curses.A_DIM if state == 'working' else 0)
                     self.assertEqual(screen.addstr.call_args_list[-1].args, (2, 0, indicator, gutter))
-                    self.assertEqual(screen.addstr.call_count, 3 if prefix == '└' else 2)
+                    self.assertEqual([call.args for call in screen.addstr.call_args_list[1:-1]], [
+                        (2, 2 + index, guide, curses.A_REVERSE | curses.A_DIM)
+                        for index, guide in enumerate(prefix) if guide in '│├└'
+                    ])
 
     def test_native_alert_is_undimmed_in_the_gutter_with_or_without_color(self):
         for attr in (curses.A_BOLD, curses.A_REVERSE | curses.A_DIM):
@@ -305,11 +308,11 @@ class SidebarTreeTests(unittest.TestCase):
                 with self.subTest(attr=attr, colors=colors):
                     screen = Mock()
                     screen.getmaxyx.return_value = (20, 80)
-                    row = SidebarRow("$1", "@1", "└ 1:logs ▲ in title", "alert")
+                    row = SidebarRow("$1", "@1", "└ 1:logs ▲ in title", "alert", prefix="└ ")
                     draw_row(screen, 2, row, attr, colors)
                     self.assertEqual([call.args for call in screen.addstr.call_args_list], [
                         (2, 0, "▲ └ 1:logs ▲ in title", attr),
-                        (2, 2, "└", attr | curses.A_DIM),
+                        (2, 2, "└", (attr & curses.A_REVERSE) | curses.A_DIM),
                         (2, 0, "▲", (attr & ~curses.A_DIM) | colors.get("alert", 0)),
                     ])
 

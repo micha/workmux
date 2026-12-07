@@ -52,19 +52,81 @@ class TreeRenderingTests(unittest.TestCase):
             with self.subTest(now=now):
                 self.assertEqual(_heart_pulse(now), expected)
 
-    def test_branches_are_dim_without_changing_label_attributes(self):
-        for branch in ("├", "└"):
-            for attribute in (0, curses.A_BOLD, curses.A_REVERSE, curses.A_DIM):
-                for window, directory in (("@1", None), (None, "/jobs/repo")):
-                    with self.subTest(branch=branch, attribute=attribute, directory=directory):
-                        row = SidebarRow("$0", window, f"{branch} label", directory=directory)
+    def test_explicit_prefix_guides_are_dim_only_and_preserve_selection(self):
+        for prefix in ("├ ", "└ ", "│ ├ ", "│ └ ", "  ├ ", "  └ "):
+            for attribute in (0, curses.A_BOLD, curses.A_REVERSE, curses.A_DIM,
+                              curses.A_BOLD | curses.A_REVERSE,
+                              curses.A_BOLD | curses.A_DIM | curses.A_REVERSE):
+                for window, directory in ((None, None), ("@1", None), (None, "/jobs/repo")):
+                    with self.subTest(prefix=prefix, attribute=attribute, directory=directory):
+                        row = SidebarRow("$0", window, f"{prefix}label├│└", directory=directory,
+                                         prefix=prefix)
                         screen = Mock()
                         screen.getmaxyx.return_value = (20, 80)
                         draw_row(screen, 2, row, attribute, {})
                         self.assertEqual([call.args for call in screen.addstr.call_args_list], [
                             (2, 0, f"  {row.text}", attribute),
-                            (2, 2, branch, attribute | curses.A_DIM),
+                            *((2, 2 + index, guide, (attribute & curses.A_REVERSE) | curses.A_DIM)
+                              for index, guide in enumerate(prefix) if guide in "│├└"),
                         ])
+
+    def test_headers_are_dim_only_and_never_have_gutter_marker_or_git_suffix(self):
+        for attribute in (0, curses.A_BOLD, curses.A_DIM | curses.A_REVERSE):
+            with self.subTest(attribute=attribute):
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, 80)
+                row = SidebarRow("$0", None, "group", "working",
+                                 git_status=GitStatus(("dirty", "ahead"), "main"), header=True)
+                draw_row(screen, 2, row, attribute, {"working": 256, "git-dirty": 512},
+                         session_marker="›", branch_italic=ITALIC)
+                screen.addstr.assert_called_once_with(2, 0, "  group", curses.A_DIM)
+                screen.getyx.assert_not_called()
+
+    def test_spacers_draw_nothing(self):
+        screen = Mock()
+        screen.getmaxyx.return_value = (20, 80)
+        row = SidebarRow("$0", None, "", "working",
+                         git_status=GitStatus(("dirty", "ahead"), "main"), spacer=True)
+        draw_row(screen, 2, row, curses.A_BOLD | curses.A_REVERSE, {"working": 256},
+                 session_marker="›", branch_italic=ITALIC)
+        screen.addstr.assert_not_called()
+        screen.getyx.assert_not_called()
+
+    def test_grouped_markers_and_status_keep_reserved_columns(self):
+        for row, marker, indicator, color in (
+            (SidebarRow("$0", None, "├ 1:repo", git_status=GitStatus(("dirty", "ahead")),
+                        prefix="├ "), "›", "↑", "git-dirty"),
+            (SidebarRow("$0", "@1", "│ └ ✦ 1:agent", "working", prefix="│ └ "),
+             " ", "♥", "working"),
+        ):
+            with self.subTest(label=row.text):
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, 80)
+                attribute = curses.A_BOLD | curses.A_REVERSE
+                draw_row(screen, 2, row, attribute, {color: 256}, session_marker=marker)
+                calls = [call.args for call in screen.addstr.call_args_list]
+                self.assertEqual(calls[0], (2, 0, f"{indicator}{marker}{row.text}", attribute))
+                self.assertIn((2, 2, row.prefix[0], curses.A_REVERSE | curses.A_DIM), calls)
+                gutter = curses.A_REVERSE | 256
+                if row.state != "working":
+                    gutter |= curses.A_BOLD
+                self.assertEqual(calls[-1], (2, 0, indicator, gutter))
+
+    def test_narrow_grouped_rows_do_not_restyle_ellipsis_as_a_guide(self):
+        row = SidebarRow("$0", "@1", "│ └ label", prefix="│ └ ")
+        for width, text, guide_columns in ((1, None, ()), (2, "…", ()), (3, " …", ()),
+                                           (4, "  …", ()), (5, "  │…", (2,)),
+                                           (6, "  │ …", (2,)), (7, "  │ └…", (2, 4))):
+            with self.subTest(width=width):
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, width)
+                attribute = curses.A_BOLD | curses.A_REVERSE
+                draw_row(screen, 2, row, attribute, {})
+                calls = [call.args for call in screen.addstr.call_args_list]
+                expected = [] if text is None else [(2, 0, text, attribute)]
+                expected.extend((2, column, row.text[column - 2], curses.A_REVERSE | curses.A_DIM)
+                                for column in guide_columns)
+                self.assertEqual(calls, expected)
 
     def test_previous_marker_is_undimmed_in_the_spacer_beside_git_status(self):
         screen = Mock()
@@ -83,9 +145,9 @@ class TreeRenderingTests(unittest.TestCase):
         for row, expected in (
             (SidebarRow("$1", None, "1:session-long", git_status=git), "  1:session-lo…"),
             (SidebarRow("$1", None, "├ ⎇ checkout-long", directory="/job/checkout-long",
-                        git_status=git), "  ├ ⎇ checkout…"),
-            (SidebarRow("$1", "@2", "├ ✦ 2:agent-long", "working"), "♥ ├ ✦ 2:agent-…"),
-            (SidebarRow("$1", "@3", "└ 3:long-alert", "alert"), "▲ └ 3:long-ale…"),
+                        git_status=git, prefix="├ "), "  ├ ⎇ checkout…"),
+            (SidebarRow("$1", "@2", "├ ✦ 2:agent-long", "working", prefix="├ "), "♥ ├ ✦ 2:agent-…"),
+            (SidebarRow("$1", "@3", "└ 3:long-alert", "alert", prefix="└ "), "▲ └ 3:long-ale…"),
         ):
             with self.subTest(label=row.text):
                 screen = Mock()
@@ -124,8 +186,13 @@ class TreeRenderingTests(unittest.TestCase):
             (SidebarRow("$1", None, "2:界", git_status=GitStatus(("clean",), "main")),
              (2, 6), 14, " (main)", " main"),
             (SidebarRow("$1", "@2", "└ ⎇ api", directory="/job/api",
-                        git_status=GitStatus(("dirty",), "feat/login")),
+                        git_status=GitStatus(("dirty",), "feat/login"), prefix="└ "),
              (2, 9), 18, " (feat…)", " feat/l…"),
+            (SidebarRow("$1", None, "└ 2:界", git_status=GitStatus(("clean",), "main"), prefix="└ "),
+             (2, 8), 16, " (main)", " main"),
+            (SidebarRow("$1", "@2", "│ └ ⎇ api", directory="/job/api",
+                        git_status=GitStatus(("dirty",), "feat/login"), prefix="│ └ "),
+             (2, 11), 20, " (feat…)", " feat/l…"),
             (SidebarRow("$1", None, "2:repo", git_status=GitStatus(("clean",), "界e\u0301-long")),
              (2, 8), 16, " (界e\u0301…)", " 界e\u0301-l…"),
             (SidebarRow("$1", None, "2:repo", git_status=GitStatus(("clean",), "feat\x1b")),
@@ -149,10 +216,15 @@ class TreeRenderingTests(unittest.TestCase):
                         (2, end[1], suffix, curses.A_DIM | curses.A_REVERSE | italic),
                     ])
 
-    def test_session_label_is_not_treated_as_a_branch(self):
-        with patch("workmux.sidebar.draw_text") as draw:
-            draw_row(Mock(), 2, SidebarRow("$0", None, "└ session"), 0, {})
-        draw.assert_called_once()
+    def test_literal_label_guides_are_not_treated_as_structural_prefixes(self):
+        for window, directory in ((None, None), ("@1", None), (None, "/jobs/└ repo")):
+            with self.subTest(window=window, directory=directory):
+                screen = Mock()
+                screen.getmaxyx.return_value = (20, 80)
+                row = SidebarRow("$0", window, "└ literal├│", directory=directory)
+                attribute = curses.A_BOLD | curses.A_REVERSE
+                draw_row(screen, 2, row, attribute, {})
+                screen.addstr.assert_called_once_with(2, 0, f"  {row.text}", attribute)
 
 
 class _StopLoop(Exception):
@@ -161,21 +233,21 @@ class _StopLoop(Exception):
 
 class SidebarLoopTests(unittest.TestCase):
     def run_loop(self, actions, mouse_events=(), active=True, windows=(), checkouts=None, checkout_windows=None,
-                 step=1.0, previous_sessions=None, markers=None):
+                 step=1.0, previous_sessions=None, markers=None, sessions=None, size=(10, 36)):
         """Advance a fake input clock; callable actions can resize or change tmux state."""
         tmux = Mock()
         tmux.repair_width.return_value = Pane("%0", "$0", "@0", True, active,
                                              36, 120, False, "/tmp")
         tmux.pane.side_effect = lambda _: tmux.repair_width.return_value
-        tmux.sessions.return_value = [Session(f"${index}", f"repo-{index}", "/jobs")
-                                        for index in range(20)]
+        tmux.sessions.return_value = (sessions if sessions is not None else
+                                      [Session(f"${index}", f"repo-{index}", "/jobs") for index in range(20)])
         tmux.sidebar_snapshot.side_effect = lambda: SimpleNamespace(
             sessions=tmux.sessions.return_value, activity=ActivitySnapshot(list(windows), None, {}),
             checkout_windows=checkout_windows or {}, checkouts=checkouts or {}, git_statuses={},
             previous_sessions=dict(previous_sessions or {}),
         )
         screen = Mock()
-        screen.getmaxyx.return_value = (10, 36)  # Six tree rows.
+        screen.getmaxyx.return_value = size  # Four rows are reserved for framing and help.
         frames = []
         drawn = []
         screen.erase.side_effect = drawn.clear
@@ -233,6 +305,78 @@ class SidebarLoopTests(unittest.TestCase):
         selected = attributes[('$1', None)]
         self.assertTrue(selected & curses.A_REVERSE)
         self.assertTrue(selected & curses.A_DIM)
+
+    def test_group_headers_are_dim_unmarked_and_skipped_by_all_navigation_keys(self):
+        sessions = [Session('$0', 'a/one', '/jobs'), Session('$1', 'a/two', '/jobs'),
+                    Session('$2', 'b/three', '/jobs'), Session('$3', 'flat', '/jobs')]
+        markers = []
+        frames, _ = self.run_loop([curses.KEY_DOWN, ord('j'), curses.KEY_DOWN, ord('j'),
+                                   curses.KEY_UP, ord('k')], sessions=sessions, markers=markers,
+                                  previous_sessions={'$0': '$2'}, size=(12, 36))
+        self.assertEqual([next(key for key, attr in frame if attr & curses.A_REVERSE)
+                          for frame in frames], [('$0', None), ('$1', None), ('$2', None),
+                                                ('$3', None), ('$0', None), ('$3', None), ('$2', None)])
+        for frame in frames:
+            for key, attribute in frame:
+                if key[0].startswith('group:'):
+                    self.assertEqual(attribute, curses.A_DIM)
+                elif key[0].startswith('spacer:'):
+                    self.assertEqual(attribute, 0)
+        self.assertTrue(all(key[0].startswith('$') for _, key, _ in markers))
+        self.assertEqual([(key, marker) for frame, key, marker in markers if frame == 0],
+                         [(('$0', None), '›'), (('$2', None), '-')])
+
+    def test_header_and_spacer_clicks_are_noops_and_keep_keyboard_selection(self):
+        sessions = [Session('$0', 'team/one', '/jobs'), Session('$1', 'team/two', '/jobs'),
+                    Session('$2', 'other/three', '/jobs')]
+        frames, tmux = self.run_loop(
+            [curses.KEY_MOUSE, curses.KEY_MOUSE, curses.KEY_ENTER],
+            [(0, 2, 1, 0, curses.BUTTON1_CLICKED), (0, 2, 4, 0, curses.BUTTON1_CLICKED)],
+            sessions=sessions,
+        )
+        tmux.select_session.assert_called_once_with('$0', '%0')
+        tmux.select_window.assert_not_called()
+        self.assertTrue(all(dict(frame)[('$0', None)] & curses.A_REVERSE for frame in frames))
+
+    def test_click_after_scrolling_past_headers_and_spacers_uses_stable_session_id(self):
+        sessions = [Session(f'${index}', f'group-{index}/repo', '/jobs') for index in range(6)]
+        _, tmux = self.run_loop(
+            [curses.KEY_MOUSE, curses.KEY_MOUSE, curses.KEY_MOUSE],
+            [(0, 2, 2, 0, 128), (0, 2, 3, 0, curses.BUTTON1_PRESSED),
+             (0, 2, 5, 0, curses.BUTTON1_PRESSED)],
+            sessions=sessions,
+        )
+        tmux.select_session.assert_called_once_with('$2', '%0')
+
+    def test_navigation_keeps_first_group_session_header_visible_when_it_fits(self):
+        sessions = [Session('$0', 'one', '/jobs'), Session('$1', 'two', '/jobs'),
+                    Session('$2', 'team/first', '/jobs'), Session('$3', 'team/last', '/jobs')]
+        frames, _ = self.run_loop(
+            [curses.KEY_MOUSE, curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_UP],
+            [(0, 2, 2, 0, 128)], sessions=sessions, size=(6, 36),
+        )
+        self.assertEqual([frame[0][0] for frame in frames], [
+            ('$0', None), ('group:$2', None), ('$1', None), ('group:$2', None),
+            ('$2', None), ('group:$2', None),
+        ])
+        self.assertEqual(frames[-1][1][0], ('$2', None))
+        self.assertTrue(frames[-1][1][1] & curses.A_REVERSE)
+
+    def test_single_row_viewport_prioritizes_session_over_its_header(self):
+        sessions = [Session('$0', 'team/only', '/jobs')]
+        frames, _ = self.run_loop([-1], sessions=sessions, size=(5, 36))
+        self.assertEqual([key for key, _ in frames[-1]], [('$0', None)])
+
+    def test_selected_group_removal_falls_back_to_selectable_current_session(self):
+        sessions = [Session('$0', 'a/one', '/jobs'), Session('$1', 'b/two', '/jobs')]
+
+        def remove(screen, tmux):
+            tmux.sessions.return_value = tmux.sessions.return_value[:1]
+            return -1
+
+        frames, _ = self.run_loop([curses.KEY_DOWN, remove, curses.KEY_ENTER], sessions=sessions)
+        self.assertTrue(dict(frames[-1])[('$0', None)] & curses.A_REVERSE)
+        self.assertEqual([key for key, _ in frames[-1]], [('group:$0', None), ('$0', None)])
 
     def test_session_markers_follow_history_without_changing_label_attributes(self):
         previous_sessions = {'$0': '$1'}
