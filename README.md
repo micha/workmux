@@ -660,7 +660,7 @@ windows. If you already customize the formats, replace just `#W` with
 
 #### Show team roles on pane borders
 
-To show `[lead]`, `[teammate 1 · liaison]`, and `[teammate 2]` on team panes,
+To show `[lead]`, `[teammate 1]`, and `[teammate 2]` on team panes,
 add this to `~/.tmux.conf`:
 
 ```tmux
@@ -716,8 +716,8 @@ Run `/reload` in Pi after installing or uninstalling. Test with
 Some terminals suppress desktop notifications while focused.
 
 Notifications identify the tmux session and `window.pane` location using the same
-pane label as the sidebar. For example, `✓ dml ✦ 2.2:∴teammate 1 · liaison`
-marks completion; `⚠ dml ✦ 2.2:∴teammate 1 · liaison — Approve deployment?`
+pane label as the sidebar. For example, `✓ dml ✦ 2.2:∴teammate 1`
+marks completion; `⚠ dml ✦ 2.2:∴teammate 1 — Approve deployment?`
 marks a blocking dialog. Errors and interruptions use `— Error` and
 `— Interrupted`; an untitled dialog uses `— Input needed`. Visible custom
 `pane-border-format` labels are expanded without running `#()` jobs, with styles

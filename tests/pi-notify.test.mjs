@@ -189,10 +189,10 @@ async function policyChecks() {
   let verified = false;
   let failTeam = false;
   let roleWait;
-  let location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  let location = ["dml", "2", "2", "Process title", "∴teammate 1", "task window"];
   let displayResult;
   let rawDisplay;
-  const locationText = "dml ✦ 2.2:∴teammate 1 · liaison";
+  const locationText = "dml ✦ 2.2:∴teammate 1";
   const select = (membership) => {
     role = roles.includes(membership) ? membership : "lead";
     verified = roles.includes(membership);
@@ -527,7 +527,7 @@ async function policyChecks() {
   const located = runtime();
   await located.command("always");
   for (const [session, title, border, window, expected] of [
-    ["dml", "Process title", "#[fg=blue]∴teammate 1 · liaison#[default]", "task", "dml ✦ 2.2:∴teammate 1 · liaison"],
+    ["dml", "Process title", "#[fg=blue]∴teammate 1#[default]", "task", "dml ✦ 2.2:∴teammate 1"],
     ["dml", "Real title", '2#[default] "Real title"', "task", "dml ✦ 2.2:Real title"],
     ["dml", "Real title", '#[reverse]2#[default] "Real title"', "task", "dml ✦ 2.2:Real title"],
     ["dml", "Real title", '2#[default] "Real title"#[align=right]#[range=control|2]X#[norange]', "task", "dml ✦ 2.2:Real title"],
@@ -548,7 +548,7 @@ async function policyChecks() {
     checks++;
   }
 
-  location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  location = ["dml", "2", "2", "Process title", "∴teammate 1", "task window"];
   for (const [title, expected] of [
     [undefined, "Input needed"], ["", "Input needed"], [" \t\r\n\x00\x07\x1b\x7f\x9f ", "Input needed"],
     ["  Approve\n\t deployment?  ", "Approve deployment?"],
@@ -582,7 +582,7 @@ async function policyChecks() {
     checks++;
   }
 
-  location = ["dml", "2", "2", "Process title", "∴teammate 1 · liaison", "task window"];
+  location = ["dml", "2", "2", "Process title", "∴teammate 1", "task window"];
   const goodRow = location.join("\t") + "\n";
   for (const [name, result, raw, throws] of [
     ["nonzero", { code: 1 }, goodRow, false],

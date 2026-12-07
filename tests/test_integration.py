@@ -416,7 +416,7 @@ IFS= read -r input
         status = f"lead\t{master.id} (PID {handle['lead_pid']})\nteammate 1\t{first}\nteammate 2\t{second}"
         self.assertEqual(team_status(self.tmux, sidebar), status)
         self.assertEqual(team_status(self.tmux, sidebar, as_json=True), 'null')
-        for pane, role, label in ((master.id, "lead", "lead"), (first, "teammate 1", "teammate 1 · liaison"),
+        for pane, role, label in ((master.id, "lead", "lead"), (first, "teammate 1", "teammate 1"),
                                   (second, "teammate 2", "teammate 2")):
             self.assertEqual((root / f"{pane}.pi").read_text().splitlines()[2], role)
             self.assertEqual(self.tmux.run("display-message", "-p", "-t", pane, "#{E:pane-border-format}"),
@@ -625,7 +625,7 @@ IFS= read -r input
         self.tmux.run('join-pane', '-hd', '-s', first, '-t', second)
         self.assertEqual(status(), pair)
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', first, '#{E:@workmux-team-role}'),
-                         'teammate 1 · liaison')
+                         'teammate 1')
 
         self.tmux.run('set-option', '-p', '-t', second, registration, '0' * 32 + f':{second_pid}')
         self.assertIsNone(status())
@@ -758,7 +758,7 @@ IFS= read -r input
                 if refresh:
                     self.assertEqual(main(["--socket", self.socket, "team", "refresh", "--pane", lead.id]), 0)
                     self.assertEqual(self.tmux.run("display-message", "-p", "-t", first, pane_format),
-                                     ":teammate 1 · liaison")
+                                     ":teammate 1")
                 self.assertEqual(team_status(self.tmux, lead.id),
                                  f"lead\t{lead.id}\nteammate 1\t{first}\nteammate 2\t{second}")
                 self.assertEqual(main(["--socket", self.socket, "team", "clear", "--pane", lead.id]), 0)

@@ -20,7 +20,7 @@ const registered = "@workmux_team_registration";
 const team = "@workmux-team";
 const roles = ["lead", "teammate 1", "teammate 2"];
 const headings = ["### Lead", "### Teammate 1 · liaison", "### Teammate 2"];
-const labels = ["∴lead", "∴teammate 1 · liaison", "∴teammate 2"];
+const labels = ["∴lead", "∴teammate 1", "∴teammate 2"];
 const flushNotifications = () => new Promise((resolve) => setImmediate(resolve));
 const wrapped = (payload) => `\x07\x1bPtmux;\x1b\x1b]9;${payload}\x07\x1b\\`;
 const ctx = {
@@ -126,14 +126,14 @@ try {
   // Border visibility, native stock formats, escaping, and all real row delimiters
   // are tested against tmux itself, not just a mock of format expansion.
   select(ids[1], roles[1], launches[1]);
-  await notification("error", true, "dml ✦ 2.2:∴teammate 1 · liaison");
+  await notification("error", true, "dml ✦ 2.2:∴teammate 1");
   for (const status of ["off", "top-floating", "bottom-floating"]) {
     tmux("set-option", "-w", "-t", window, "pane-border-status", status);
     await notification("error", true, "dml ✦ 2.2:Process title");
   }
   for (const status of ["top", "bottom"]) {
     tmux("set-option", "-w", "-t", window, "pane-border-status", status);
-    await notification("error", true, "dml ✦ 2.2:∴teammate 1 · liaison");
+    await notification("error", true, "dml ✦ 2.2:∴teammate 1");
   }
   tmux("set-option", "-w", "-t", window, "pane-border-status", "top-floating");
   const floating = tmux("new-pane", "-dP", "-t", window, "-F", "#{pane_id}", "-T", "Floating title", "sleep 60");
@@ -150,7 +150,7 @@ try {
   tmux("set-option", "-w", "-t", window, "pane-border-format", '#[reverse]#{pane_index}#[default] "#{pane_title}"#[align=right]#[range=control|2]X');
   await notification("error", true, "dml ✦ 2.2:Process title");
   tmux("set-option", "-w", "-t", window, "pane-border-format", "#[bold]#{E:@workmux-team-role}#[default] ##[literal] ##hash");
-  await notification("error", true, "dml ✦ 2.2:∴teammate 1 · liaison #[literal] #hash");
+  await notification("error", true, "dml ✦ 2.2:∴teammate 1 #[literal] #hash");
 
   const marker = join(directory, "notification-job-ran");
   tmux("set-option", "-w", "-t", window, "pane-border-format", `safe#(touch '${marker}')`);
