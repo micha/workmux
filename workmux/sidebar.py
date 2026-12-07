@@ -387,7 +387,8 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                         marker = "›" if current else "-" if row.session == previous_session else " "
                     draw_row(screen, position + 1, row, attribute, colors, session_marker=marker,
                              working_resting=working_resting, branch_italic=branch_italic)
-                draw_text(screen, height - 2, message or "Enter: select  q: back", curses.A_DIM)
+                if message:
+                    draw_text(screen, height - 2, message, curses.A_DIM)
                 screen.refresh()
                 displayed = view
             screen.timeout(max(1, ceil((deadline - time.monotonic()) * 1000)))

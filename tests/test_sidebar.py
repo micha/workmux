@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import ActivitySnapshot, Pane, Window, Session
+from workmux.core import ActivitySnapshot, Pane, Window, Session, WorkmuxError
 from workmux.git_status import GitStatus
 from workmux.sidebar import (SidebarRow, _heart_pulse, _italic_attribute, draw_row, draw_text,
                              mouse_wheel_delta, run_sidebar, scroll_offset)
@@ -162,7 +162,6 @@ class TreeRenderingTests(unittest.TestCase):
             ("e\u0301界abc", 5, "e\u0301界…"),
             ("ab界cd", 5, "ab…"),
             ("e\u0301a\u0301b\u0301c\u0301", 5, "e\u0301a\u0301b\u0301c\u0301"),
-            ("Enter: select  q: back", 16, "Enter: select …"),
             ("Error:\nlong message", 12, "Error: lon…"),
         ):
             with self.subTest(text=text):
@@ -247,7 +246,7 @@ class SidebarLoopTests(unittest.TestCase):
             previous_sessions=dict(previous_sessions or {}),
         )
         screen = Mock()
-        screen.getmaxyx.return_value = size  # Four rows are reserved for framing and help.
+        screen.getmaxyx.return_value = size  # Four rows are reserved for framing and messages.
         frames = []
         drawn = []
         screen.erase.side_effect = drawn.clear
@@ -290,6 +289,23 @@ class SidebarLoopTests(unittest.TestCase):
             self.assertTrue(mousemask.call_args.args[0] & 64)
             self.assertTrue(mousemask.call_args.args[0] & 128)
         return frames, tmux
+
+    def test_no_keyboard_help_is_drawn(self):
+        for active in (True, False):
+            with self.subTest(active=active), patch("workmux.sidebar.draw_text") as draw:
+                self.run_loop([-1], active=active)
+                draw.assert_not_called()
+
+    def test_selection_error_is_drawn_and_cleared_on_success(self):
+        def fail_selection(screen, tmux):
+            tmux.select_session.side_effect = [WorkmuxError("Selection failed"), None]
+            return curses.KEY_ENTER
+
+        with patch("workmux.sidebar.draw_text") as draw:
+            frames, _ = self.run_loop([fail_selection, curses.KEY_ENTER])
+        self.assertEqual(len(frames), 3)  # Initial view, error, then cleared message.
+        self.assertEqual(draw.call_count, 1)
+        self.assertEqual(draw.call_args.args[1:], (8, "Selection failed", curses.A_DIM))
 
     def test_other_sessions_and_children_are_dim_even_when_selected(self):
         windows = [Window('$0', '@0', 0, 'local', 'working'),

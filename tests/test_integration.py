@@ -2599,8 +2599,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             return self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()[1].strip() == text
 
         eventually(lambda: first_row_is("›1:repo-00"))
-        eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()[9]
-                   == "Enter: select  q: back", "sidebar did not redraw at the new height")
+        eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id).splitlines()[7:]
+                   == ["  7:repo-06"], "sidebar did not redraw at the new height")
         # SGR wheel events over the sidebar while a content pane has focus.
         os.write(master, b"\x1b[<65;3;3M")
         eventually(lambda: first_row_is("4:repo-03"), "wheel-down did not scroll three rows")
