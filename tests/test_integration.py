@@ -1407,9 +1407,10 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
     def check_session_popup(self, *, reuse):
         cwd = Path(self.temporary.name) / 'pane with spaces; $literal'
         cwd.mkdir()
-        project = cwd / 'Project With Spaces'
-        project.mkdir()
-        (cwd / 'Project-file').touch()
+        project = cwd / 'owner' / 'Project With Spaces'
+        project.mkdir(parents=True)
+        name = 'owner/Project With Spaces'
+        (project.parent / 'Project-file').touch()
         with patch.dict(os.environ, INPUTRC=os.devnull, EDITRC=os.devnull):
             native = self.tmux.run('new-session', '-d', '-s', 'native', '-c', str(cwd),
                                    '-P', '-F', '#{session_id}', 'sleep 60')
@@ -1421,7 +1422,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.run('bind-key', ':', 'command-prompt', '-p', 'Test command:')
         existing = None
         if reuse:
-            existing = self.tmux.new_session(project.name, str(project))
+            existing = self.tmux.new_session(name, str(project))
             active = self.tmux.new_window(self.tmux.pane(existing + ':').id, 'keep this window')
         output = bytearray()
         master, _, client = self.attach(native, output)
@@ -1431,11 +1432,11 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: b'Test command:' in output)
         os.write(master, b'wn\r')
         eventually(lambda: b'Directory: .' in output, 'prefilled directory prompt did not appear')
-        os.write(master, b'/Proj\t\r')
+        os.write(master, b'/owner/Proj\t\r')
         if reuse:
-            eventually(lambda: b'Name: Project With Spaces' in output, 'prefilled name prompt did not appear')
+            eventually(lambda: b'Name: owner/Project With Spaces' in output, 'prefilled name prompt did not appear')
             os.write(master, b'\r')
-        session = eventually(lambda: next((s for s in self.tmux.sessions() if s.name == project.name), None))
+        session = eventually(lambda: next((s for s in self.tmux.sessions() if s.name == name), None))
         self.assertEqual(session.directory, str(project))
         eventually(lambda: self.client_session(client) == session.id, 'popup client did not switch sessions')
         self.assertEqual(self.client_session(other_client), other_session)

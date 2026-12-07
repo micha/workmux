@@ -63,11 +63,11 @@ def prompt_session(default_directory: str, name_taken: Callable[[str], bool]) ->
             directory = Path(entered).expanduser().resolve()
         except (RuntimeError, ValueError) as error:
             raise WorkmuxError(f"Cannot resolve session directory: {error}") from error
-        default_name = directory.name
+        default_name = "/".join(part for part in (directory.parent.name, directory.name) if part)
         try:
             validate_name(default_name)
         except WorkmuxError:
-            name_prompt = "Name (directory basename is not a valid session name): "
+            name_prompt = "Name (directory name is not a valid session name): "
             default_name = ""
         else:
             if not name_taken(default_name):

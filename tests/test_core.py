@@ -151,10 +151,12 @@ class RetileTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
-    def test_names_allow_spaces_but_reject_tmux_and_shell_syntax(self):
-        for name in ("project-a", "My Project", "123", "a_b"):
+    def test_names_allow_spaces_and_slashes_but_reject_tmux_and_shell_syntax(self):
+        for name in ("project-a", "My Project", "123", "a_b", "owner/project", "My Projects/123_project",
+                     "a" * 31 + "/" + "b" * 32):
             self.assertEqual(validate_name(name), name)
-        for name in ("", "-a", "a.b", "a:b", "a;touch x", "a\nb", "a\tb", "a" * 65):
+        for name in ("", "-a", "/project", "a.b", "a:b", "a;touch x", "a\nb", "a\tb", "a" * 65,
+                     "owner/project.v2", "owner/project:name", "a" * 32 + "/" + "b" * 32):
             with self.subTest(name=name), self.assertRaises(WorkmuxError):
                 validate_name(name)
 

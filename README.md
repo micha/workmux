@@ -425,9 +425,13 @@ different server. Completion never starts a tmux server or runs a workmux action
 Run `workmux session new --interactive` in a terminal with Python's `readline`
 module. Tab completes directories, `~` expands, and spaces in paths don't need
 quotes. The directory prompt starts with `.` (or the `--dir` value) already
-filled in. Edit it or press Enter to accept it. Workmux uses the resolved
-directory's basename unless that name is taken or invalid. Missing directories
-are created after the prompts. Ctrl-C cancels.
+filled in. Edit it or press Enter to accept it. The default session name uses the
+resolved directory's final two components: `/home/alice/owner/project` becomes
+`owner/project`. A top-level directory uses its basename; `/` or an invalid default
+prompts for a name. Missing directories are created after the prompts. Ctrl-C cancels.
+
+This is the native tmux session name, used by sidebar labels, sorting, and native
+navigation. Explicit names and existing sessions are unchanged.
 
 If the default name is in use, the name prompt starts with it filled in. Press
 Enter to reopen the session when the name and directory match. If the name belongs

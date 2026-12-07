@@ -26,35 +26,74 @@ class SessionPromptTests(unittest.TestCase):
             self.assertEqual(directory_matches('~/missing/'), [])
 
     @unittest.skipUnless(find_spec('readline'), 'Python readline is required')
-    def test_prompt_uses_default_directory_and_resolved_basename_without_asking_for_name(self):
+    def test_prompt_uses_resolved_parent_and_basename_without_asking_for_name(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, HOME=temporary), \
                 patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True), \
                 patch('builtins.input', side_effect=['']) as read:
-            path = Path(temporary) / 'Project With Spaces'
+            path = Path(temporary) / 'owner' / 'Project With Spaces'
             name_taken = Mock(return_value=False)
-            self.assertEqual(prompt_session('~/other/../Project With Spaces', name_taken), (path.name, str(path)))
-            name_taken.assert_called_once_with(path.name)
+            self.assertEqual(prompt_session('~/owner/other/../Project With Spaces', name_taken),
+                             ('owner/Project With Spaces', str(path)))
+            name_taken.assert_called_once_with('owner/Project With Spaces')
             read.assert_called_once_with('Directory: ')
-            self.assertFalse(path.exists())
+            self.assertFalse(path.parent.exists())
 
     @unittest.skipUnless(find_spec('readline'), 'Python readline is required')
     def test_prompt_asks_for_name_when_default_is_taken_or_invalid(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True):
-            for basename, entered, expected in (('project', '', 'project'), ('project', 'other', 'other'),
+            for basename, entered, expected in (('project', '', 'owner/project'), ('project', 'other', 'other'),
                                                 ('project.v2', 'custom', 'custom')):
                 with self.subTest(basename=basename, entered=entered), \
                         patch('builtins.input', side_effect=['', entered]) as read:
-                    path = Path(temporary) / basename
+                    path = Path(temporary) / 'owner' / basename
                     name_taken = Mock(return_value=True)
                     self.assertEqual(prompt_session(str(path), name_taken), (expected, str(path)))
                     self.assertEqual(read.call_count, 2)
                     if basename == 'project':
                         self.assertEqual(read.call_args.args, ('Name: ',))
-                        name_taken.assert_called_once_with(basename)
+                        name_taken.assert_called_once_with('owner/project')
                     else:
                         self.assertIn('not a valid session name', read.call_args.args[0])
                         name_taken.assert_not_called()
+
+    @unittest.skipUnless(find_spec('readline'), 'Python readline is required')
+    def test_top_level_directory_uses_basename_and_root_requires_manual_name(self):
+        for directory, inputs, expected in (('/project', [''], 'project'), ('/', ['', 'custom'], 'custom')):
+            with self.subTest(directory=directory), \
+                    patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True), \
+                    patch('workmux.session_prompt.Path.resolve', return_value=Path(directory)), \
+                    patch('builtins.input', side_effect=inputs) as read:
+                name_taken = Mock(return_value=False)
+                self.assertEqual(prompt_session(directory, name_taken), (expected, directory))
+                if directory == '/':
+                    self.assertIn('not a valid session name', read.call_args.args[0])
+                    name_taken.assert_not_called()
+                else:
+                    read.assert_called_once_with('Directory: ')
+                    name_taken.assert_called_once_with('project')
+
+    @unittest.skipUnless(find_spec('readline'), 'Python readline is required')
+    def test_default_name_uses_symlink_target_and_validates_both_components(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True):
+            target = Path(temporary) / 'owner' / 'project'
+            target.mkdir(parents=True)
+            link = Path(temporary) / 'different-name'
+            link.symlink_to(target, target_is_directory=True)
+            with patch('builtins.input', side_effect=['']) as read:
+                name_taken = Mock(return_value=False)
+                self.assertEqual(prompt_session(str(link), name_taken), ('owner/project', str(target)))
+                name_taken.assert_called_once_with('owner/project')
+                read.assert_called_once_with('Directory: ')
+            for parent, basename in (('invalid.owner', 'project'), ('p' * 40, 'r' * 40)):
+                with self.subTest(parent=parent), patch('builtins.input', side_effect=['', 'custom']) as read:
+                    path = Path(temporary) / parent / basename
+                    name_taken = Mock(return_value=False)
+                    self.assertEqual(prompt_session(str(path), name_taken), ('custom', str(path)))
+                    self.assertIn('not a valid session name', read.call_args.args[0])
+                    name_taken.assert_not_called()
+                    self.assertFalse(path.exists())
 
     @unittest.skipUnless(find_spec('readline'), 'Python readline is required')
     def test_prompt_cancellation_never_creates_directories_or_sessions(self):
@@ -145,6 +184,15 @@ class SessionPromptTests(unittest.TestCase):
             self.assertFalse(missing.exists())
             with self.assertRaisesRegex(WorkmuxError, 'Session already exists'):
                 tmux.new_session('label', temporary)
+            run.assert_not_called()
+
+    def test_two_component_name_reuses_only_its_matching_existing_session(self):
+        tmux = Tmux()
+        with tempfile.TemporaryDirectory() as temporary, patch.object(tmux, 'run') as run, \
+                patch.object(tmux, 'sessions', return_value=[Session('$1', 'owner/project', temporary)]):
+            self.assertEqual(tmux.new_session('owner/project', temporary, reuse_existing=True), '$1')
+            with self.assertRaisesRegex(WorkmuxError, 'different directory'):
+                tmux.new_session('owner/project', str(Path(temporary) / 'other'), reuse_existing=True)
             run.assert_not_called()
 
     def test_directory_creation_remains_opt_in_and_checks_path(self):

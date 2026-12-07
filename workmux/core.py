@@ -259,8 +259,8 @@ class Pane:
 
 
 def validate_name(name: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", name):
-        raise WorkmuxError("Use 1–64 letters, digits, spaces, underscores or hyphens; start with a letter or digit.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 /_-]{0,63}", name):
+        raise WorkmuxError("Use 1–64 letters, digits, spaces, slashes, underscores or hyphens; start with a letter or digit.")
     return name
 
 
