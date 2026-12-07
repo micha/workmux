@@ -125,7 +125,11 @@
 - Pi state reports must be serialized and best-effort so a missing workmux command
   or closed pane does not block the agent. Use blocking UI prompt and final
   settlement events, not low-level run-end events. Sanitize terminal payloads;
-  neither report state nor emit escapes in non-interactive/RPC modes.
+  neither report state nor emit escapes in non-interactive/RPC modes. Desktop
+  notification policy gates OSC 9 only, never native bells or state publication.
+  Resolve automatic team policy from verified live membership, not launch
+  environment alone; restore session preferences from the active branch on
+  session start and tree navigation. Keep the diagnostic notification ungated.
 - Pi reload is opt-in and fixed to `/reload`. Recheck readiness in Pi, discard
   expired requests, and require a matching runtime acknowledgment for `Applied`.
 - Insert team windows after the caller without switching windows or modifying the

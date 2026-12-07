@@ -13,7 +13,7 @@ function clean(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
-function notify(ctx: ExtensionContext, message: string): void {
+function notify(ctx: ExtensionContext, message: string, desktop: boolean | Promise<boolean> = true): void | Promise<void> {
   // Do not corrupt JSON/RPC/print output or notify from headless subagents.
   if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
 
@@ -24,7 +24,15 @@ function notify(ctx: ExtensionContext, message: string): void {
     : osc;
 
   // The separate BEL sets tmux's window alert; BEL inside OSC only terminates it.
-  process.stdout.write(`\x07${sequence}`);
+  // Policy gates only OSC: never delay the native alert for a team lookup.
+  if (typeof desktop === "boolean") {
+    process.stdout.write(`\x07${desktop ? sequence : ""}`);
+  } else {
+    process.stdout.write("\x07");
+    return desktop.then((enabled) => {
+      if (enabled && ctx.mode === "tui" && process.stdout.isTTY) process.stdout.write(sequence);
+    });
+  }
 }
 
 function interactiveTmuxTarget(ctx: ExtensionContext): { pane: string; socket: string } | undefined {
@@ -260,12 +268,64 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
   return { start, stop };
 }
 
+const notificationModes = ["never", "blocked", "always", "auto"] as const;
+type NotificationMode = typeof notificationModes[number];
+const notificationEntry = "workmux-notifications";
+const isNotificationMode = (value: unknown): value is NotificationMode =>
+  notificationModes.some((mode) => mode === value);
+
 export default function (pi: ExtensionAPI) {
+  let notificationMode: NotificationMode = "auto";
   let outcome: "completed" | "aborted" | "error" = "completed";
   let active = false;
   let promptOpen = false;
   let reports = Promise.resolve();
   const reload = setupReload(pi, () => promptOpen);
+
+  function restoreNotifications(ctx: ExtensionContext): void {
+    notificationMode = "auto";
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== "custom" || entry.customType !== notificationEntry) continue;
+      const mode = (entry.data as { mode?: unknown } | undefined)?.mode;
+      if (isNotificationMode(mode)) notificationMode = mode;
+    }
+  }
+
+  function desktopEnabled(ctx: ExtensionContext, kind: "prompt" | typeof outcome): boolean | Promise<boolean> {
+    if (notificationMode === "never") return false;
+    if (notificationMode === "always") return true;
+    // Both auto policies include prompts/errors. Keep blocking prompts synchronous.
+    if (kind === "prompt" || kind === "error") return true;
+    if (notificationMode === "blocked") return false;
+    // No environment claim alone authorizes the team default. This also returns
+    // without spawning tmux for ordinary Pi sessions or non-interactive modes.
+    return activeTeamRole(pi, ctx).then((role) => !role);
+  }
+
+  pi.registerCommand("workmux-notifications", {
+    description: "Show or set desktop notifications: never, blocked, always, auto",
+    getArgumentCompletions: (prefix) => {
+      const items = notificationModes.filter((mode) => mode.startsWith(prefix))
+        .map((mode) => ({ value: mode, label: mode }));
+      return items.length ? items : null;
+    },
+    handler: async (args, ctx) => {
+      const mode = args.trim();
+      if (mode) {
+        if (!isNotificationMode(mode)) {
+          ctx.ui.notify("Usage: /workmux-notifications [never|blocked|always|auto]", "warning");
+          return;
+        }
+        pi.appendEntry(notificationEntry, { mode });
+        notificationMode = mode;
+      }
+      const configured = notificationMode;
+      const effective = configured === "auto"
+        ? await activeTeamRole(pi, ctx) ? "blocked" : "always"
+        : configured;
+      ctx.ui.notify(`Desktop notifications: ${effective} (${configured === "auto" ? "auto" : "session override"})`, "info");
+    },
+  });
 
   function report(ctx: ExtensionContext, state: "idle" | "working" | "attention" | "finished"): Promise<void> {
     const pane = process.env.TMUX_PANE;
@@ -281,6 +341,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (event, ctx) => {
+    restoreNotifications(ctx);
     active = !ctx.isIdle();
     await Promise.all([
       reload.start(ctx, event.reason).catch(() => {}),
@@ -288,6 +349,8 @@ export default function (pi: ExtensionAPI) {
       registerTeamWorker(pi, ctx, event.reason),
     ]);
   });
+
+  pi.on("session_tree", (_event, ctx) => restoreNotifications(ctx));
 
   pi.on("session_shutdown", async (_event, ctx) => {
     await Promise.all([reload.stop(), report(ctx, "idle")]);
@@ -314,7 +377,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("ui_prompt_start", (event, ctx) => {
     promptOpen = true;
-    notify(ctx, event.title ? `Input needed — ${event.title}` : "Input needed");
+    notify(ctx, event.title ? `Input needed — ${event.title}` : "Input needed", desktopEnabled(ctx, "prompt"));
     if (active) return report(ctx, "attention");
   });
 
@@ -326,14 +389,18 @@ export default function (pi: ExtensionAPI) {
   // A text question in the final reply also lands here. Don't guess completion
   // from punctuation: a settled run means Pi is ready for the user's next turn.
   pi.on("agent_settled", (_event, ctx) => {
-    const message = outcome === "error"
+    // UI events and later runs may overlap a role lookup. Capture this run's
+    // outcome and enqueue its unchanged state report before awaiting anything.
+    const settledOutcome = outcome;
+    const message = settledOutcome === "error"
       ? "Agent stopped with an error — attention needed"
-      : outcome === "aborted"
+      : settledOutcome === "aborted"
         ? "Agent interrupted — ready for input"
         : "Finished — ready for input";
     active = false;
-    notify(ctx, message);
-    return report(ctx, outcome === "completed" ? "finished" : "attention");
+    const notification = notify(ctx, message, desktopEnabled(ctx, settledOutcome));
+    const state = report(ctx, settledOutcome === "completed" ? "finished" : "attention");
+    return notification ? Promise.all([notification, state]).then(() => {}) : state;
   });
 
   pi.registerCommand("workmux-notify-test", {

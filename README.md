@@ -720,10 +720,30 @@ and finished after retries and queued continuations settle. Closing a dialog
 returns to working; errors and interruptions report attention. Reloading restores
 a running agent's state and clears an idle one.
 
-Desktop notifications accompany blocking dialogs and completed runs. A question
-in final reply text still counts as finished: the extension does not interpret
-prose, and finished does not imply success. Reporting and notifications are
-inactive in non-interactive/RPC mode. Reporting failures do not stop the agent.
+Desktop notifications default to `auto`: ordinary Pi sessions notify for blocking
+dialogs and every settled run; verified live Workmux team members (including the
+lead) notify only for blocking dialogs and errors. Successful completion and
+interruption are quiet in teams. Clearing team assignments or moving a pane out
+of its team window restores ordinary notifications.
+
+Use `/workmux-notifications` in Pi to show the effective policy, or set one:
+
+| Command | Desktop notifications |
+| --- | --- |
+| `/workmux-notifications never` | None |
+| `/workmux-notifications blocked` | Blocking dialogs and errors only |
+| `/workmux-notifications always` | Blocking dialogs and every settled outcome, including interruptions |
+| `/workmux-notifications auto` | Team-aware default described above |
+
+The preference is saved in the current Pi session and follows its active branch
+on reload, resume, fork, and `/tree` navigation; new sessions default to `auto`.
+The policy controls only OSC 9 desktop notifications: native tmux bells and sidebar
+activity reports remain unchanged. `/workmux-notify-test` bypasses the policy for
+diagnostics.
+
+A question in final reply text still counts as finished: the extension does not
+interpret prose, and finished does not imply success. Reporting and notifications
+are inactive in non-interactive/RPC mode. Reporting failures do not stop the agent.
 
 ### Reload Pi panes from tmux
 
@@ -777,6 +797,14 @@ Sidebar reporting works without desktop notifications or passthrough. Desktop
 notifications require a terminal supporting **OSC 9 notifications**, permission
 in its settings and your desktop's notification settings, and an attached terminal.
 The Pi extension sends a separate bell for tmux alerts, requiring `monitor-bell on`.
+To silence tmux's client bell while retaining monitored window alerts, optionally
+add this to your tmux configuration:
+
+```tmux
+set -g bell-action none
+```
+
+Notification policy does not disable that separate bell or sidebar state reports.
 
 Enable `allow-passthrough` as shown in the
 [config example](#optional-tmux-configuration): `on` allows visible panes only;

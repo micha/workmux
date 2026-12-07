@@ -70,6 +70,7 @@ let dispatch = Promise.resolve();
 const messages = [];
 const ctx = {
   mode: "tui", hasUI: true, cwd: "/work/repo", isIdle: () => idle, hasPendingMessages: () => queued,
+  sessionManager: { getBranch: () => [] },
   ui: { getEditorText: () => draft },
   reload: async () => {
     reloads++;

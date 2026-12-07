@@ -20,7 +20,13 @@ const registered = "@workmux_team_registration";
 const team = "@workmux-team";
 const roles = ["lead", "teammate 1", "teammate 2"];
 const headings = ["### Lead", "### Teammate 1 · liaison", "### Teammate 2"];
-const ctx = { mode: "tui", hasUI: true, cwd: directory, isIdle: () => true };
+const ctx = {
+  mode: "tui", hasUI: true, cwd: directory, isIdle: () => true,
+  sessionManager: { getBranch: () => [] },
+};
+const originalWrite = process.stdout.write;
+const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+let output = "";
 const handlers = new Map();
 let queries = 0;
 let failExec = false;
@@ -54,7 +60,18 @@ function select(pane, role, launch) {
   process.env.WORKMUX_TEAM_LAUNCH_ID = launch;
 }
 
+async function notification(outcome, allowed) {
+  await fire("agent_start", {});
+  await fire("agent_before_settle", { outcome });
+  output = "";
+  await fire("agent_settled", {});
+  assert.equal(output.startsWith("\x07"), true, "every outcome retains tmux's alert bell");
+  assert.equal(output.includes("]9;"), allowed, `auto/${outcome}: verified live membership decides OSC 9`);
+  if (!allowed) assert.equal(output, "\x07");
+}
+
 try {
+  process.stdout.write = (chunk) => { output += chunk; return true; };
   Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
   process.env.TMUX = `${socket},123,0`;
   delete process.env.WORKMUX_TEAM_ROLE;
@@ -81,6 +98,13 @@ try {
     assert.match(text, /Cross-check each other’s work/);
     assert.deepEqual(headings.filter((heading) => text.includes(heading)), [headings[index]]);
     assert.equal(await guidance(), text, "repeated turns must not duplicate guidance");
+    await notification("completed", false);
+    await notification("aborted", false);
+    await notification("error", true);
+    output = "";
+    await fire("ui_prompt_start", { title: "Approve?" });
+    assert.ok(output.includes("]9;"), "all three verified roles retain blocking-dialog notifications");
+    await fire("ui_prompt_end", {});
   }
 
   const pane = ids[2];
@@ -99,9 +123,11 @@ try {
 
   select(pane, roles[1], launch);
   assert.equal(await guidance(), undefined, "the claimed role must match the pane's slot");
+  await notification("completed", true);
   select(pane, roles[2], launch);
   tmux("set-option", "-p", "-t", pane, registered, `${launch}:${process.pid + 1}`);
   assert.equal(await guidance(), undefined, "another process's registration must not apply");
+  await notification("completed", true);
   tmux("set-option", "-p", "-t", pane, registered, `${launch}:${process.pid}`);
   failExec = true;
   assert.equal(await guidance(), undefined);
@@ -110,18 +136,25 @@ try {
 
   tmux("set-option", "-wu", "-t", window, team); // team clear removes this assignment.
   assert.equal(await guidance(), undefined, "clearing a team stops the guidance on the next turn");
+  await notification("completed", true);
+  await notification("aborted", true);
   tmux("set-option", "-w", "-t", window, team, "not JSON");
   assert.equal(await guidance(), undefined);
   tmux("set-option", "-w", "-t", window, team, metadata);
   assert.ok(await guidance());
   tmux("break-pane", "-d", "-s", pane);
   assert.equal(await guidance(), undefined, "a moved pane is not a member in its new window");
+  await notification("completed", true);
 
   select(ids[0], roles[0], launches[0]);
   assert.ok(await guidance());
   tmux("respawn-pane", "-k", "-t", ids[0], "sleep 60");
   assert.equal(await guidance(), undefined, "retained options cannot authorize a repurposed pane");
+  await notification("completed", true);
 } finally {
+  process.stdout.write = originalWrite;
+  if (ttyDescriptor) Object.defineProperty(process.stdout, "isTTY", ttyDescriptor);
+  else delete process.stdout.isTTY;
   try { tmux("kill-server"); } catch { /* already stopped */ }
   rmSync(directory, { recursive: true, force: true });
 }
