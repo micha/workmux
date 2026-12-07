@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -660,6 +661,24 @@ class Tmux:
         if preset == "balance":
             self.balance(target)
             return
+        order: list[str] = []
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.05)
+            try:
+                self._retile_once(target, preset, order)
+                return
+            except WorkmuxError as error:
+                if not re.match(r"have [0-9]+ panes but need [0-9]+:", str(error)):
+                    raise
+                if attempt == 2:
+                    raise WorkmuxError(
+                        f"Could not arrange the layout after 3 attempts because the pane count kept changing: {error}"
+                    ) from error
+
+    def _retile_once(self, target: str, preset: str, order: list[str]) -> None:
+        # A rejected select-layout may already have swapped panes. Keep the
+        # intended content order, but rebuild commands from fresh physical topology.
         pane = self.pane(target)
         self.require_session(pane.session)
         panes = self.panes(pane.window)
@@ -668,8 +687,9 @@ class Tmux:
             raise WorkmuxError("Retiling requires exactly one sidebar in the window.")
         sidebar = sidebars[0]
         content_ids = [item.id for item in panes if not item.sidebar]
-        saved = self.run("show-options", "-wqv", "-t", pane.window, "@workmux-pane-order").split()
-        order = [pane_id for pane_id in saved if pane_id in content_ids]
+        if not order:
+            order.extend(self.run("show-options", "-wqv", "-t", pane.window, "@workmux-pane-order").split())
+        order[:] = [pane_id for pane_id in order if pane_id in content_ids]
         order.extend(pane_id for pane_id in content_ids if pane_id not in order)
         if preset in ("next", "previous"):
             current = self.run("show-options", "-wqv", "-t", pane.window, "@workmux-layout")

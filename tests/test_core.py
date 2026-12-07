@@ -16,6 +16,140 @@ from workmux.team_worker import _launch
 from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args, _resolve_launch
 
 
+class RetileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmux = Tmux()
+        self.sidebar = Pane("%0", "$0", "@0", True, False, 36, 120, False, "/tmp")
+        self.content = Pane("%1", "$0", "@0", False, True, 41, 120, False, "/tmp")
+        self.other = Pane("%2", "$0", "@0", False, False, 41, 120, False, "/tmp")
+        self.tmux.pane = Mock(return_value=self.content)
+        self.tmux.require_session = Mock()
+        self.tmux.panes = Mock(return_value=[self.sidebar, self.content, self.other])
+        self.tmux.run = Mock(side_effect=lambda *args: {
+            "@workmux-pane-order": "%2 %1", "@workmux-layout": "even-horizontal",
+            "#{window_width} #{window_height}": "120 40",
+            "#{main-pane-width}": "50%", "#{main-pane-height}": "50%",
+        }[args[-1]])
+        self.tmux._apply_layout = Mock()
+
+    def test_immediate_success_does_not_delay(self):
+        with patch("workmux.core.time.sleep") as sleep:
+            self.tmux.retile("%1", "even-horizontal")
+        sleep.assert_not_called()
+        self.tmux.pane.assert_called_once_with("%1")
+        self.tmux.panes.assert_called_once_with("@0")
+        self.tmux._apply_layout.assert_called_once()
+        self.assertEqual(self.tmux._apply_layout.call_args.args[2].pane_ids(), ["%0", "%2", "%1"])
+
+    def test_wrong_count_rebuilds_entire_retile_after_delay(self):
+        events = []
+        updated = Pane("%1", "$0", "@0", False, False, 60, 150, True, "/tmp", 28)
+        created = Pane("%3", "$0", "@0", False, True, 60, 150, True, "/tmp", 28)
+        snapshots = [[self.sidebar, self.content, self.other], [self.other, self.sidebar, updated, created]]
+        sources = iter([self.content, updated])
+
+        def pane(target):
+            events.append("snapshot")
+            return next(sources)
+
+        def apply(*args):
+            events.append("apply")
+            if events.count("apply") == 1:
+                raise WorkmuxError("have 4 panes but need 3: rejected layout")
+
+        self.tmux.pane.side_effect = pane
+        self.tmux.panes.side_effect = snapshots
+        self.tmux.run.side_effect = [
+            "%2 %1", "even-horizontal", "120 40", "50%", "50%",
+            "main-horizontal", "150 50", "60%", "40%",
+        ]
+        self.tmux._apply_layout.side_effect = apply
+        with patch("workmux.core.time.sleep", side_effect=lambda delay: events.append(("sleep", delay))):
+            self.tmux.retile("%1", "next")
+        self.assertEqual(events, ["snapshot", "apply", ("sleep", 0.05), "snapshot", "apply"])
+        first, second = self.tmux._apply_layout.call_args_list
+        self.assertIs(first.args[0], self.content)
+        self.assertIs(second.args[0], updated)
+        self.assertIs(first.args[1], snapshots[0])
+        self.assertIs(second.args[1], snapshots[1])
+        self.assertEqual(first.args[2].pane_ids(), ["%0", "%2", "%1"])
+        self.assertEqual(second.args[2].pane_ids(), ["%0", "%1", "%3", "%2"])
+        self.assertEqual((second.args[2].width, second.args[2].height), (150, 50))
+        self.assertEqual(second.args[2].children[0].width, 28)
+        self.assertEqual(second.args[2].children[1].children[-1].height, 19)
+        self.assertEqual((first.args[8], second.args[8]), ("even-vertical", "main-horizontal-mirrored"))
+        self.assertEqual(second.args[-1], "%2 %1 %3")
+        self.assertEqual(self.tmux.require_session.call_count, 2)
+        self.assertEqual(self.tmux.run.call_count, 9)
+
+    def test_retry_filters_removed_panes_and_appends_new_panes_to_logical_order(self):
+        created = Pane("%3", "$0", "@0", False, False, 41, 120, False, "/tmp")
+        self.tmux.panes.side_effect = [
+            [self.sidebar, self.content, self.other], [created, self.sidebar, self.content],
+        ]
+        self.tmux._apply_layout.side_effect = [WorkmuxError("have 4 panes but need 3: rejected layout"), None]
+        with patch("workmux.core.time.sleep"):
+            self.tmux.retile("%1", "even-horizontal")
+        self.assertEqual(self.tmux._apply_layout.call_args.args[2].pane_ids(), ["%0", "%1", "%3"])
+        self.assertEqual(self.tmux._apply_layout.call_args.args[-1], "%1 %3")
+
+    def test_three_rejections_exhaust_with_exactly_two_delays(self):
+        rejection = WorkmuxError("have 4 panes but need 2: rejected layout")
+        self.tmux._apply_layout.side_effect = rejection
+        with patch("workmux.core.time.sleep") as sleep:
+            with self.assertRaisesRegex(WorkmuxError, "after 3 attempts.*have 4 panes but need 2") as error:
+                self.tmux.retile("%1", "even-horizontal")
+        self.assertEqual([call.args for call in sleep.call_args_list], [(0.05,), (0.05,)])
+        self.assertEqual(self.tmux.pane.call_count, 3)
+        self.assertEqual(self.tmux.panes.call_count, 3)
+        self.assertEqual(self.tmux._apply_layout.call_count, 3)
+        self.assertIs(error.exception.__cause__, rejection)
+
+    def test_unrelated_apply_errors_surface_without_retry(self):
+        for message in ("invalid layout", "can't find pane: %1", "have 4 panes but need 3",
+                        "command failed: have 4 panes but need 3: rejected layout",
+                        "Panes changed while arranging the layout. Retry the operation."):
+            with self.subTest(message=message):
+                self.tmux._apply_layout.reset_mock()
+                error = WorkmuxError(message)
+                self.tmux._apply_layout.side_effect = error
+                with patch("workmux.core.time.sleep") as sleep:
+                    with self.assertRaises(WorkmuxError) as caught:
+                        self.tmux.retile("%1", "even-horizontal")
+                self.assertIs(caught.exception, error)
+                self.tmux._apply_layout.assert_called_once()
+                sleep.assert_not_called()
+
+    def test_missing_sidebar_is_not_retried(self):
+        self.tmux.panes.return_value = [self.content, self.other]
+        with patch("workmux.core.time.sleep") as sleep:
+            with self.assertRaisesRegex(WorkmuxError, "exactly one sidebar"):
+                self.tmux.retile("%1", "even-horizontal")
+        sleep.assert_not_called()
+        self.tmux.panes.assert_called_once_with("@0")
+        self.tmux._apply_layout.assert_not_called()
+
+    def test_missing_sidebar_after_rejection_stops_without_another_retry(self):
+        self.tmux.panes.side_effect = [
+            [self.sidebar, self.content, self.other], [self.content, self.other],
+        ]
+        self.tmux._apply_layout.side_effect = WorkmuxError("have 4 panes but need 3: rejected layout")
+        with patch("workmux.core.time.sleep") as sleep:
+            with self.assertRaisesRegex(WorkmuxError, "exactly one sidebar"):
+                self.tmux.retile("%1", "even-horizontal")
+        sleep.assert_called_once_with(0.05)
+        self.assertEqual(self.tmux.panes.call_count, 2)
+        self.tmux._apply_layout.assert_called_once()
+
+    def test_balance_remains_a_single_separate_operation(self):
+        with patch.object(self.tmux, "balance") as balance, patch("workmux.core.time.sleep") as sleep:
+            self.tmux.retile("%1", "balance")
+        balance.assert_called_once_with("%1")
+        self.tmux.pane.assert_not_called()
+        self.tmux._apply_layout.assert_not_called()
+        sleep.assert_not_called()
+
+
 class InputTests(unittest.TestCase):
     def test_names_allow_spaces_but_reject_tmux_and_shell_syntax(self):
         for name in ("project-a", "My Project", "123", "a_b"):
