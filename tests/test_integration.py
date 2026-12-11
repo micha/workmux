@@ -1204,6 +1204,8 @@ signal.pause()
         lead, workers, _, _, _ = self.resettable_team()
         eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
         self.tmux.run('set-option', '-p', '-t', workers[0], 'remain-on-exit', 'on')
+        for pane in (lead.id, *workers):
+            self.tmux.run('set-option', '-p', '-t', pane, '@workmux_team_context', 'stale utilization')
         fmt = '#{pane_id} #{pane_pid} #{remain-on-exit}'
         before = self.tmux.run('list-panes', '-t', lead.window, '-F', fmt)
         cleared = self.team_cli(lead.id, 'clear')
@@ -1211,7 +1213,8 @@ signal.pause()
         self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', fmt), before)
         for pane in (lead.id, *workers):
             for option in ('@workmux_team_expected_launch', '@workmux_team_registration', '@workmux_team_owner',
-                           '@workmux_team_leader', '@workmux_team_start', '@workmux_team_profile', '@workmux_team_mounts'):
+                           '@workmux_team_leader', '@workmux_team_start', '@workmux_team_profile', '@workmux_team_mounts',
+                           '@workmux_team_context'):
                 self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, option), '')
         self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux-team'), '')
         self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux_team_id'), '')
@@ -1541,6 +1544,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], None, 'Interrupted plain
         master, _, workers, _ = self.managed_team()
         root = Path(self.temporary.name)
         old = self.tmux.run('show-options', '-pqv', '-t', workers[0], '@workmux_team_expected_launch')
+        for pane in workers:
+            self.tmux.run('set-option', '-p', '-t', pane, '@workmux_team_context', 'stale utilization')
         reset = self.team_cli(master.id, 'reset', '--profile', 'slow', 'Slow phase', asynchronous=True)
         try:
             def launched():
@@ -1555,6 +1560,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], None, 'Interrupted plain
                 return True
 
             eventually(launched)
+            for pane in workers:
+                self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_context'), '')
             self.assertEqual(self.team_cli(master.id, 'status', '--json').stdout, 'null\n')
             blocked = self.team_cli(master.id, 'reset', '--profile', 'other', 'Blocked phase')
             self.assertEqual((blocked.returncode, blocked.stdout), (1, ''))
@@ -1670,6 +1677,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         master, _, workers, _ = self.managed_team()
         metadata = json.loads(self.tmux.run('show-options', '-wqv', '-t', master.window, '@workmux-team'))
         metadata['name'] = 'Old Team'
+        for pane in (master.id, *workers):
+            self.tmux.run('set-option', '-p', '-t', pane, '@workmux_team_context', 'stale utilization')
         self.tmux.run('set-option', '-w', '-t', master.window, '@workmux-team', json.dumps(metadata), ';',
                       'set-option', '-w', '-t', master.window, '@workmux-team-name', 'edited', ';',
                       'set-option', '-w', '-t', master.window, '@workmux-team-role', 'edited', ';',
@@ -1682,6 +1691,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', master.window, '@workmux-team-name'), 'edited')
         self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', workers[1], 'remain-on-exit'), 'off')
         self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', workers[1], '@workmux_team_expected_launch'), '')
+        for pane in (master.id, *workers):
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_context'), '')
         with self.assertRaisesRegex(WorkmuxError, 'no team'):
             team_status(self.tmux, master.id)
 

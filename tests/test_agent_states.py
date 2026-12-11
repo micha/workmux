@@ -12,7 +12,7 @@ from workmux.sidebar import SidebarRow, draw_row, sidebar_rows, status_attribute
 
 def activity_rows(output):
     """Supply empty team-registration columns for ordinary activity fixtures."""
-    return "\n".join("\t" * 5 + line for line in output.split("\n"))
+    return "\n".join("\t" * 6 + line for line in output.split("\n"))
 
 
 class AgentStateTests(unittest.TestCase):
@@ -262,7 +262,7 @@ class IdleTeamSnapshotTests(unittest.TestCase):
         return "\t".join((self.metadata if metadata is None else metadata, leader,
                           self.launch if expected is None else expected,
                           self.launch + ":456" if registration is None else registration,
-                          valid, session, "@0", "1", flags, pane, sidebar, dead, report,
+                          valid, "", session, "@0", "1", flags, pane, sidebar, dead, report,
                           pane[1:], "title " + pane, " #[bold]border " + pane + "#[default] ", "team"))
 
     def snapshot(self, output, identity=(100, "S", 122, 123)):

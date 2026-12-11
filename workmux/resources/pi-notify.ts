@@ -34,6 +34,7 @@ function interactiveTmuxTarget(ctx: ExtensionContext): { pane: string; socket: s
 const equals = (option: string, expected: string) => `#{==:#{${option}},${expected}}`;
 const expectedLaunchOption = "@workmux_team_expected_launch";
 const teamRegistrationOption = "@workmux_team_registration";
+const teamContextOption = "@workmux_team_context";
 const teamRoles = ["lead", "teammate 1", "teammate 2"] as const;
 type TeamRole = typeof teamRoles[number];
 // `workmux pi install` embeds the reviewed Markdown here before checksumming.
@@ -310,6 +311,8 @@ export default function (pi: ExtensionAPI) {
   let active = false;
   let promptOpen = false;
   let reports = Promise.resolve();
+  let contextReports = Promise.resolve();
+  let lastContextReport: string | undefined;
   const reload = setupReload(pi, () => promptOpen);
 
   function restoreNotifications(ctx: ExtensionContext): void {
@@ -382,20 +385,64 @@ export default function (pi: ExtensionAPI) {
     return reports;
   }
 
+  function reportTeamContext(ctx: ExtensionContext, clear = false,
+                             registration?: Promise<void>): Promise<void> {
+    const target = interactiveTmuxTarget(ctx);
+    const claim = teamClaim();
+    if (!target || !claim) return Promise.resolve();
+    // Capture the boundary's utilization before any asynchronous work. Pi owns
+    // token estimation and model-window accounting; unknown usage removes it.
+    let percent: number | null | undefined;
+    try { percent = clear ? undefined : ctx.getContextUsage()?.percent; } catch { /* Unknown usage. */ }
+    const value = typeof percent === "number" && Number.isFinite(percent) && percent >= 0
+      ? JSON.stringify({ launch: claim.launch, pid: process.pid, percent }) : "";
+    const { pane, socket } = target;
+    const key = JSON.stringify([socket, pane, claim.launch, value]);
+    const guard = `#{&&:${equals(expectedLaunchOption, claim.launch)},${equals(teamRegistrationOption, `${claim.launch}:${process.pid}`)}}`;
+    // JSON contains only a validated hex token and numbers, so single quotes
+    // protect it as one tmux argument without introducing shell interpolation.
+    const command = value ? `set-option -p -t ${pane} ${teamContextOption} '${value}'`
+      : `set-option -pqu -t ${pane} ${teamContextOption}`;
+    contextReports = contextReports.then(async () => {
+      await registration;
+      if (!clear && lastContextReport === key) return;
+      // A failed command may still have applied its write before losing the
+      // acknowledgment. Do not reuse an older successful value after that.
+      lastContextReport = undefined;
+      const result = await pi.exec("tmux", ["-S", socket, "if-shell", "-F", "-t", pane, guard,
+        `${command} ; display-message -p accepted`], { timeout: 1000, maxBuffer: 4096 });
+      // A successful tmux exit alone does not mean its ownership guard matched.
+      if (result.code === 0 && !result.killed && !result.truncated && result.stdout.replace(/\n$/, "") === "accepted") {
+        lastContextReport = clear ? undefined : key;
+      }
+    }).catch(() => {});
+    return contextReports;
+  }
+
   pi.on("session_start", async (event, ctx) => {
     restoreNotifications(ctx);
     active = !ctx.isIdle();
+    const registration = registerTeamWorker(pi, ctx, event.reason);
+    void reportTeamContext(ctx, false, registration);
     await Promise.all([
       reload.start(ctx, event.reason).catch(() => {}),
       report(ctx, active ? "working" : "idle"),
-      registerTeamWorker(pi, ctx, event.reason),
+      registration,
     ]);
   });
 
-  pi.on("session_tree", (_event, ctx) => restoreNotifications(ctx));
+  pi.on("session_tree", (_event, ctx) => {
+    restoreNotifications(ctx);
+    void reportTeamContext(ctx);
+  });
+
+  // Context publication never delays a turn or an interactive lifecycle event.
+  pi.on("turn_end", (_event, ctx) => { void reportTeamContext(ctx); });
+  pi.on("session_compact", (_event, ctx) => { void reportTeamContext(ctx); });
+  pi.on("model_select", (_event, ctx) => { void reportTeamContext(ctx); });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    await Promise.all([reload.stop(), report(ctx, "idle")]);
+    await Promise.all([reload.stop(), report(ctx, "idle"), reportTeamContext(ctx, true)]);
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -438,6 +485,7 @@ export default function (pi: ExtensionAPI) {
     active = false;
     const notification = notify(ctx, settledOutcome);
     const state = report(ctx, settledOutcome === "completed" ? "finished" : "attention");
+    void reportTeamContext(ctx);
     return notification ? Promise.all([notification, state]).then(() => {}) : state;
   });
 

@@ -666,7 +666,8 @@ def _stamp(pane: str, owner: str, expected: str, profile: str | None = None, *,
             "set-option", "-pF", "-t", pane, LEADER, "#{pane_pid}", ";", *_set(pane, START, ""), ";",
             *_set(pane, EXPECTED, expected), ";", *_set(pane, REGISTRATION, ""), ";",
             *_set(pane, _PROFILE, json.dumps(profile) if profile is not None else ""), ";",
-            "set-option", "-pqu", "-t", pane, MOUNTS)
+            "set-option", "-pqu", "-t", pane, MOUNTS, ";",
+            "set-option", "-pqu", "-t", pane, "@workmux_team_context")
 
 
 def _respawn(tmux: Tmux, window: str, team: _Team, pane: _Pane, operation: str,
@@ -867,7 +868,7 @@ def _clear_owned(tmux: Tmux, window: str, ids: list[str], team: _Team,
                           and re.fullmatch(rf"{team.id}\.{_ID}", pane.owner) and pane.owner in pane.command)
         if pane and (portable_owned or not _owner_error(pane, team, require_remain=False)):
             commands = []
-            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START, _PROFILE, MOUNTS]
+            options = [EXPECTED, REGISTRATION, OWNER, LEADER, START, _PROFILE, MOUNTS, "@workmux_team_context"]
             # Plain clear historically leaves its explicit off policy alone.
             # Release only Workmux-owned retention, not a user's later on edit.
             if pane.remain == "on" and (team.retain_workers or (retained and pane_id in ids[1:])):

@@ -117,7 +117,12 @@
   hidden. Verify membership against window assignments, launch and registration
   metadata, and the live pane process session in the same batched snapshot.
   Idle team rows must not mask unrelated native alerts or create window-status
-  activity. Preserve tmux's native alert monitoring/clearing behavior.
+  activity. Team context utilization uses separate launch/PID-guarded pane metadata,
+  read in the same activity batch and cleared on reset, clear, and shutdown. Only
+  verified live team agent rows show an undimmed second-gutter `!`: amber at
+  50–<65%, red at >=65%, blank for lower or unknown usage. Compaction clears
+  unknown utilization; context pressure must not change activity or native alerts.
+  Preserve tmux's native alert monitoring/clearing behavior.
 - Checkout rows use stable session IDs and checkout paths; associated windows use
   explicit window metadata, never shell cwd or branch names. Open windows lazily,
   revalidate containment before opening, and never destroy content on checkout removal.

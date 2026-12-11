@@ -357,8 +357,15 @@ dim text, the red heart repeats a double beat every second: dim for 700 ms,
 bright for 100 ms, dim for 100 ms, bright for 100 ms. The `✦` identifies an
 agent row. Each active agent pane gets its own row, even when several share a
 window. Live registered Pi team members also stay visible while idle, with dim
-text and no gutter symbol. Selecting an agent focuses that pane, including in
+text and no activity symbol. Selecting an agent focuses that pane, including in
 another session.
+
+Live Pi team rows also show `!` in the second gutter column when reported context
+usage reaches 50%: amber from 50% to below 65%, red at 65% or higher. The warning
+stays undimmed, including on idle rows. Lower or unknown usage leaves that column
+blank; after compaction it stays blank until Pi reports fresh usage. This marker
+is separate from activity, native alerts, and window-status indicators, and does
+not appear on non-team agents.
 
 Labels use `window.pane:title`, for example `2.1:build`, using the pane's terminal
 title or falling back to the window name. Rows follow window-index order beneath

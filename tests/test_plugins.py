@@ -268,7 +268,7 @@ class PiPluginTests(unittest.TestCase):
         if int(version.stdout.strip().lstrip("v").split(".")[0]) < 24:
             self.skipTest("Node 24+ is needed for native TypeScript loading")
         install_pi(str(self.directory))
-        for fixture in ("pi-notify.test.mjs", "pi-reload.test.mjs", "pi-team-prompts.test.mjs"):
+        for fixture in ("pi-notify.test.mjs", "pi-reload.test.mjs", "pi-team-prompts.test.mjs", "pi-context.test.mjs"):
             with self.subTest(fixture=fixture):
                 if fixture != "pi-notify.test.mjs" and not shutil.which("tmux"):
                     self.skipTest("tmux is needed to test Pi's tmux integration")

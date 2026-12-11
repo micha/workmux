@@ -9,7 +9,7 @@ from workmux.status import INDICATOR_OPTION, WindowIndicators
 
 def row(pane, *, session="$0", window="@0", sidebar="", dead="0", managed="1",
         indicator="", flags="*", report="", name="work", title="", pane_index=""):
-    return (f"{managed}\t{indicator}\t\t\t\t\t\t{session}\t{window}\t1\t{flags}\t{pane}\t"
+    return (f"{managed}\t{indicator}\t\t\t\t\t\t\t{session}\t{window}\t1\t{flags}\t{pane}\t"
             f"{sidebar}\t{dead}\t{report}\t{pane_index}\t{title}\t\t{name}")
 
 
@@ -101,7 +101,8 @@ class WindowIndicatorTests(unittest.TestCase):
 
     def test_idle_team_rows_do_not_publish_activity_or_mask_parent_alerts(self):
         key = ("$0", "@0")
-        agents = tuple(Window(*key, 1, "team", "idle", f"%{index}") for index in range(3))
+        agents = tuple(Window(*key, 1, "team", "idle", f"%{index}", team_context=percent)
+                       for index, percent in enumerate((49.9, 50, 65)))
         for state, previous, expected in (("idle", "", ""), ("idle", "♥", ""),
                                           ("alert", "", "◆")):
             with self.subTest(state=state, previous=previous):

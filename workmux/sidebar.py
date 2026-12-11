@@ -45,6 +45,7 @@ class SidebarRow:
     prefix: str = ""
     header: bool = False
     spacer: bool = False
+    team_context: float | None = None
 
     @property
     def selectable(self) -> bool:
@@ -123,7 +124,8 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
             branch = "└" if index == len(entries) - 1 else "├"
             prefix = f"{child_prefix}{branch} "
             text = f"{prefix}{_window_label(window)}"
-            rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane, prefix=prefix))
+            rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane, prefix=prefix,
+                                   team_context=window.team_context if window.pane is not None else None))
     return rows
 
 
@@ -236,7 +238,11 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
     color = state
     if not indicator and row.git_status:
         indicator, color = _git_indicator(row.git_status.states)
-    label = f"{indicator or ' '}{session_marker}{row.text}"
+    context_color = ""
+    if row.pane is not None and state in AGENT_ROW_STATES and row.team_context is not None:
+        context_color = "attention" if row.team_context >= 65 else "alert" if row.team_context >= 50 else ""
+    marker = "!" if context_color else session_marker
+    label = f"{indicator or ' '}{marker}{row.text}"
     drawn = draw_text(screen, position, label, attribute)
     if drawn == label and row.git_status and row.git_status.head:
         y, x = screen.getyx()  # curses measures the name's width, including wide and combining characters.
@@ -249,7 +255,9 @@ def draw_row(screen, position: int, row: SidebarRow, attribute: int,
                 except curses.error:
                     pass
     # Restyle surviving marks without overwriting the ellipsis in very narrow panes.
-    if session_marker != " " and drawn[1:2] == session_marker and attribute & curses.A_DIM:
+    if context_color and drawn[1:2] == "!":
+        draw_text(screen, position, "!", (attribute & ~curses.A_DIM) | colors.get(context_color, 0), x=1)
+    elif session_marker != " " and drawn[1:2] == session_marker and attribute & curses.A_DIM:
         draw_text(screen, position, session_marker, attribute & ~curses.A_DIM, x=1)
     for index, guide in enumerate(row.prefix):
         column = index + 2

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -47,6 +48,25 @@ class Window:
     pane_index: int | None = None
     # Visible agent panes with their own roots; this window aggregates them.
     agents: tuple["Window", ...] = ()
+    # Utilization is accepted only for a verified live team pane, not a window.
+    team_context: float | None = None
+
+
+def _team_context(value: str, launch: str, pid: int) -> float | None:
+    try:
+        report = json.loads(value)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(report, dict) or report.get("launch") != launch
+            or type(report.get("pid")) is not int or report["pid"] != pid):
+        return None
+    percent = report.get("percent")
+    if type(percent) not in (int, float) or percent < 0:
+        return None
+    try:
+        return float(percent) if math.isfinite(percent) else None
+    except OverflowError:
+        return None
 
 
 def _agent_state(value: str, alive: dict[int, bool]) -> str | None:
@@ -105,7 +125,7 @@ def _activity_format(*, extended: bool = False) -> str:
 
     prefix = "#{@workmux}\t#{@workmux-agent-indicator}\t" if extended else ""
     return (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + _LIVE_SLOT_FORMAT
-            + "\t" + _ACTIVITY_FORMAT)
+            + "\t#{s/[\t\r\n]/ /:@workmux_team_context}\t" + _ACTIVITY_FORMAT)
 
 
 @dataclass(frozen=True)
@@ -178,12 +198,12 @@ def _activity_snapshot(output: str) -> ActivitySnapshot:
         if len(fields) != 3:
             continue
         managed, indicator, row = fields
-        panes = row.split("\t", 16)
-        if len(panes) != 17:
+        panes = row.split("\t", 17)
+        if len(panes) != 18:
             continue
         rows.append(row)
         if managed == "1":
-            session, window, _, _, pane, sidebar, dead = panes[5:12]
+            session, window, _, _, pane, sidebar, dead = panes[6:13]
             indicators.setdefault((session, window), indicator)
             if sidebar == "1" and dead != "1":
                 publishers.add(pane)
@@ -213,11 +233,11 @@ def _attention_windows(output: str) -> list[Window]:
     registrations = {}
     roles = {}
     for line in output.split("\n"):
-        fields = line.split("\t", 16)
-        if len(fields) != 17:
+        fields = line.split("\t", 17)
+        if len(fields) != 18:
             continue
-        metadata, leader, expected, registration, valid = fields[:5]
-        session, window, index, flags, pane, sidebar, dead, report, pane_index, title, border, name = fields[5:]
+        metadata, leader, expected, registration, valid, context = fields[:6]
+        session, window, index, flags, pane, sidebar, dead, report, pane_index, title, border, name = fields[6:]
         try:
             index = int(index)
         except ValueError:
@@ -227,6 +247,7 @@ def _attention_windows(output: str) -> list[Window]:
         current = windows.get(key, Window(session, window, index, name, native))
         state = _agent_state(report, alive) if sidebar != "1" and dead != "1" else None
         role = None
+        percent = None
         if valid == "1" and sidebar != "1" and dead != "1" and re.fullmatch(_ID, expected):
             if metadata not in assignments:
                 try:
@@ -240,6 +261,7 @@ def _attention_windows(output: str) -> list[Window]:
                 if registrations[identity] is not None:
                     role = assignments[metadata].index(pane)
                     roles[(session, window, pane)] = role
+                    percent = _team_context(context, expected, registrations[identity])
         pane_roots = []
         if state:
             data = json.loads(report)
@@ -261,7 +283,8 @@ def _attention_windows(output: str) -> list[Window]:
             agent = Window(session, window, index, name, state, pane,
                         roots=tuple(pane_roots) if any(root is not None for root in pane_roots) else (),
                         title=_agent_title(pane_index, title, border),
-                        pane_index=int(pane_index) if pane_index.isdecimal() else None)
+                        pane_index=int(pane_index) if pane_index.isdecimal() else None,
+                        team_context=percent)
             agents.setdefault(key, []).append(agent)
             if _AGENT_PRIORITY.get(state, 0) > _AGENT_PRIORITY.get(current.state, 0):
                 current = agent
@@ -272,7 +295,7 @@ def _attention_windows(output: str) -> list[Window]:
         return (0, role) if role is not None else (1, -_AGENT_PRIORITY[agent.state])
 
     return sorted((replace(window, agents=tuple(sorted(agents.get(key, ()), key=agent_order)),
-                           roots=tuple(roots.get(key, ()))
+                           team_context=None, roots=tuple(roots.get(key, ()))
                            if any(root is not None for root in roots.get(key, ())) else ())
                    for key, window in windows.items() if window.state != "idle" or agents.get(key)),
                   key=lambda window: (window.session, window.index))

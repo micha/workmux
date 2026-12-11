@@ -132,7 +132,7 @@ class _SharedFile:
         # selector: aliases converge and restarted servers never inherit state.
         key = hashlib.sha256(os.fsencode(identity)).hexdigest()
         uid = os.getuid()
-        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v2-{uid}"
+        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v3-{uid}"
         directory.mkdir(mode=0o700, exist_ok=True)
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:

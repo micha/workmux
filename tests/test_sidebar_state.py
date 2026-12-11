@@ -18,7 +18,8 @@ from workmux.sidebar_state import SidebarSnapshot, SidebarState, _decode, _encod
 
 class SnapshotEncodingTests(unittest.TestCase):
     def test_current_schema_round_trips_sessions_windows_and_git_status(self):
-        agent = Window("$1", "@2", 1, "build", "working", "%3", ("/project",), "agent", 0)
+        agent = Window("$1", "@2", 1, "build", "working", "%3", ("/project",), "agent", 0,
+                       team_context=64.99)
         snapshot = SidebarSnapshot(
             sessions=[Session("$1", "project", "/project", 2)],
             activity=ActivitySnapshot([Window("$1", "@2", 1, "build", "working", agents=(agent,))],
@@ -33,6 +34,8 @@ class SnapshotEncodingTests(unittest.TestCase):
         self.assertEqual(data["sessions"], [{"id": "$1", "name": "project", "directory": "/project",
                                             "checkout_max_depth": 2}])
         self.assertEqual(data["windows"][0]["agents"][0]["pane"], "%3")
+        self.assertEqual(data["windows"][0]["agents"][0]["team_context"], 64.99)
+        self.assertIsNone(data["windows"][0]["team_context"])
         self.assertEqual(data["git_statuses"], {
             "$1": {"states": ["dirty"], "head": "main"},
             "/project/checkout": {"states": ["clean"], "head": None}, "$2": None,
@@ -43,7 +46,7 @@ class SnapshotEncodingTests(unittest.TestCase):
 
     def test_idle_team_agents_round_trip_without_promoting_parent_activity(self):
         agents = tuple(Window("$1", "@2", 1, "team", "idle", f"%{index}",
-                              title=role, pane_index=index)
+                              title=role, pane_index=index, team_context=(None, 50, 65)[index])
                        for index, role in enumerate(("Lead", "Teammate 1", "Teammate 2")))
         for state in ("idle", "alert", "working"):
             with self.subTest(state=state):
@@ -199,7 +202,9 @@ class SidebarSnapshotTests(unittest.TestCase):
                     "team": {"id": "b" * 32, "directory": str(self.path), "retain_workers": True}}
         self.tmux.run("set-option", "-w", "-t", window, "@workmux-team", json.dumps(metadata), ";",
                       "set-option", "-p", "-t", pane, "@workmux_team_expected_launch", launch, ";",
-                      "set-option", "-p", "-t", pane, "@workmux_team_registration", f"{launch}:{pid}")
+                      "set-option", "-p", "-t", pane, "@workmux_team_registration", f"{launch}:{pid}", ";",
+                      "set-option", "-p", "-t", pane, "@workmux_team_context",
+                      json.dumps({"launch": launch, "pid": int(pid), "percent": 65}))
         leader, follower = self.state(self.tmux), self.state(self.tmux)
         with patch.object(Tmux, "sidebar_snapshot", autospec=True,
                           side_effect=Tmux.sidebar_snapshot) as tmux_poll:
@@ -211,6 +216,8 @@ class SidebarSnapshotTests(unittest.TestCase):
             self.assertEqual((parent.session, parent.id, parent.state, parent.pane),
                              (session, window, "idle", None))
             self.assertEqual([(agent.pane, agent.state) for agent in parent.agents], [(pane, "idle")])
+            self.assertEqual(parent.agents[0].team_context, 65)
+            self.assertIsNone(parent.team_context)
             self.assertEqual(snapshot.activity.indicators[(session, window)], "")
             self.assertIs(follower.snapshot(), follower.current)
             self.assertEqual(tmux_poll.call_count, 1)
@@ -227,7 +234,7 @@ state = SidebarState(Tmux(socket=sys.argv[1]))
 assert state.snapshot().sessions[0].name == 'before'
 os._exit(0)  # No state.close() on unexpected process termination.
 """, self.tmux.socket], check=True, timeout=5)
-        cache = self.path / f"workmux-sidebar-v2-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v3-{os.getuid()}"
         [orphan_lock] = list(cache.glob("*.lock"))
         orphan_data = orphan_lock.with_suffix(".json")
         self.assertTrue(orphan_data.is_file())
@@ -258,7 +265,7 @@ os._exit(0)  # No state.close() on unexpected process termination.
         self.assertFalse(any(path.exists() for path in (orphan_lock, orphan_data, temporary)))
 
     def test_non_private_cache_falls_back_without_changing_it(self):
-        cache = self.path / f"workmux-sidebar-v2-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v3-{os.getuid()}"
         target = self.path / "keep"
         target.mkdir()
         cache.symlink_to(target)

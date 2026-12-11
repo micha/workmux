@@ -275,7 +275,7 @@ async function policyChecks() {
     };
   }
   const state = (rt) => rt.calls.filter((call) => call.command === "workmux").at(-1)?.args[2];
-  const queries = (rt) => rt.calls.filter((call) => call.command === "tmux");
+  const queries = (rt) => rt.calls.filter((call) => call.command === "tmux" && call.args[2] === "display-message");
   const desktop = (allowed, label) => {
     assert.equal(output.startsWith("\x07"), true, `${label}: native BEL is unconditional`);
     assert.equal(output.includes("]9;"), allowed, `${label}: OSC 9 policy`);
