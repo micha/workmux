@@ -9,7 +9,7 @@ from workmux.status import INDICATOR_OPTION, WindowIndicators
 
 def row(pane, *, session="$0", window="@0", sidebar="", dead="0", managed="1",
         indicator="", flags="*", report="", name="work", title="", pane_index=""):
-    return (f"{managed}\t{indicator}\t{session}\t{window}\t1\t{flags}\t{pane}\t"
+    return (f"{managed}\t{indicator}\t\t\t\t\t\t{session}\t{window}\t1\t{flags}\t{pane}\t"
             f"{sidebar}\t{dead}\t{report}\t{pane_index}\t{title}\t\t{name}")
 
 
@@ -98,6 +98,26 @@ class WindowIndicatorTests(unittest.TestCase):
         indicators.update(self.snapshot(states, values=expected))
         indicators.publish(tmux)
         tmux.run.assert_called_once_with("source-file", "-", input=tmux.run.call_args.kwargs["input"])
+
+    def test_idle_team_rows_do_not_publish_activity_or_mask_parent_alerts(self):
+        key = ("$0", "@0")
+        agents = tuple(Window(*key, 1, "team", "idle", f"%{index}") for index in range(3))
+        for state, previous, expected in (("idle", "", ""), ("idle", "♥", ""),
+                                          ("alert", "", "◆")):
+            with self.subTest(state=state, previous=previous):
+                snapshot = ActivitySnapshot([Window(*key, 1, "team", state, agents=agents)],
+                                            "%9", {key: previous})
+                indicators = WindowIndicators("%9")
+                indicators.update(snapshot)
+                tmux = Mock()
+                indicators.publish(tmux)
+                self.assertEqual(indicators.values, {key: expected})
+                self.assertEqual(tmux.run.call_count, int(previous != expected))
+                if previous != expected:
+                    self.assertNotIn("status-format", tmux.run.call_args.kwargs["input"])
+                indicators.update(ActivitySnapshot(snapshot.windows, "%9", {key: expected}))
+                indicators.publish(tmux)
+                self.assertEqual(tmux.run.call_count, int(previous != expected))
 
     def test_handoff_reads_existing_values_and_clears_stale_indicators(self):
         indicators = WindowIndicators("%2")

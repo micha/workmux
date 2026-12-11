@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from workmux.core import ActivitySnapshot, Pane, Window, Session, WorkmuxError
 from workmux.git_status import GitStatus
 from workmux.sidebar import (SidebarRow, _heart_pulse, _italic_attribute, draw_row, draw_text,
-                             mouse_wheel_delta, run_sidebar, scroll_offset)
+                             mouse_wheel_delta, run_sidebar, scroll_offset, sidebar_rows)
 
 ITALIC = 1 << 31
 
@@ -111,6 +111,38 @@ class TreeRenderingTests(unittest.TestCase):
                 if row.state != "working":
                     gutter |= curses.A_BOLD
                 self.assertEqual(calls[-1], (2, 0, indicator, gutter))
+
+    def test_idle_team_rows_keep_agent_prefix_alignment_and_blank_gutter(self):
+        for name, prefix in (("project", "└ "), ("group/project", "  └ ")):
+            for state, indicator in (("idle", " "), ("working", "♥")):
+                with self.subTest(name=name, state=state):
+                    agent = Window("$0", "@1", 2, "team", state, "%7", title="Lead", pane_index=3)
+                    parent = Window("$0", "@1", 2, "team", state, agents=(agent,))
+                    row = sidebar_rows([Session("$0", name, "/jobs")], [parent])[-1]
+                    self.assertEqual(row.text, f"{prefix}✦ 2.3:Lead")
+                    self.assertEqual(row.key, ("$0", "%7"))
+                    screen = Mock()
+                    screen.getmaxyx.return_value = (20, 80)
+                    attribute = curses.A_DIM | curses.A_REVERSE
+                    draw_row(screen, 2, row, attribute, {"working": 256})
+                    calls = [call.args for call in screen.addstr.call_args_list]
+                    self.assertEqual(calls[0], (2, 0, f"{indicator} {row.text}", attribute))
+                    self.assertIn((2, 2 + prefix.index("└"), "└", attribute), calls)
+                    if state == "idle":
+                        self.assertTrue(all(call[1] != 0 for call in calls[1:]))
+
+    def test_idle_team_agents_and_native_alert_are_distinct_session_children(self):
+        agents = tuple(Window("$0", "@1", 2, "team", "idle", f"%{index}",
+                              title=role, pane_index=index)
+                       for index, role in enumerate(("Lead", "Teammate 1", "Teammate 2")))
+        parent = Window("$0", "@1", 2, "team", "alert", agents=agents)
+        rows = sidebar_rows([Session("$0", "project", "/jobs")], [parent])
+        self.assertEqual([row.key for row in rows],
+                         [("$0", None), ("$0", "%0"), ("$0", "%1"), ("$0", "%2"), ("$0", "@1")])
+        self.assertEqual([row.state for row in rows], [None, "idle", "idle", "idle", "alert"])
+        self.assertEqual(rows[-1].text, "└ 2:team")
+        self.assertIsNone(rows[-1].pane)
+        self.assertTrue(all(row.text.startswith("├ ✦ ") for row in rows[1:-1]))
 
     def test_narrow_grouped_rows_do_not_restyle_ellipsis_as_a_guide(self):
         row = SidebarRow("$0", "@1", "│ └ label", prefix="│ └ ")
@@ -321,6 +353,42 @@ class SidebarLoopTests(unittest.TestCase):
         selected = attributes[('$1', None)]
         self.assertTrue(selected & curses.A_REVERSE)
         self.assertTrue(selected & curses.A_DIM)
+
+    def test_idle_team_text_stays_dim_not_bold_in_current_window_and_when_selected(self):
+        local = tuple(Window("$0", "@0", 0, "team", state, f"%{index + 1}", pane_index=index)
+                      for index, state in enumerate(("idle", "idle", "working")))
+        remote = Window("$1", "@1", 1, "other team", "idle", "%4")
+        windows = [Window("$0", "@0", 0, "team", "working", agents=local),
+                   Window("$1", "@1", 1, "other team", "idle", agents=(remote,))]
+        sessions = [Session("$0", "local", "/jobs"), Session("$1", "remote", "/jobs")]
+        for active in (False, True):
+            with self.subTest(active=active):
+                frames, _ = self.run_loop([curses.KEY_DOWN], windows=windows, active=active,
+                                          sessions=sessions, size=(12, 40))
+                for frame in frames:
+                    attributes = dict(frame)
+                    for pane in ("%1", "%2", "%4"):
+                        attribute = attributes[("$1" if pane == "%4" else "$0", pane)]
+                        self.assertTrue(attribute & curses.A_DIM)
+                        self.assertFalse(attribute & curses.A_BOLD)
+                    self.assertTrue(attributes[("$0", "%3")] & curses.A_BOLD)
+                if active:
+                    self.assertEqual(dict(frames[-1])[("$0", "%2")], curses.A_DIM | curses.A_REVERSE)
+
+    def test_idle_team_selection_targets_each_agent_but_native_alert_targets_window(self):
+        agents = tuple(Window("$0", "@0", 0, "team", "idle", f"%{index + 1}")
+                       for index in range(3))
+        windows = [Window("$0", "@0", 0, "team", "alert", agents=agents)]
+        _, tmux = self.run_loop([curses.KEY_ENTER, curses.KEY_DOWN, curses.KEY_ENTER,
+                                curses.KEY_DOWN, curses.KEY_ENTER, curses.KEY_DOWN, curses.KEY_ENTER],
+                               windows=windows, sessions=[Session("$0", "project", "/jobs")],
+                               size=(12, 40))
+        self.assertEqual([(call.args, call.kwargs) for call in tmux.select_window.call_args_list], [
+            (("$0", "@0", "%0"), {"destination_pane": "%1"}),
+            (("$0", "@0", "%0"), {"destination_pane": "%2"}),
+            (("$0", "@0", "%0"), {"destination_pane": "%3"}),
+            (("$0", "@0", "%0"), {}),
+        ])
 
     def test_group_headers_are_dim_unmarked_and_skipped_by_all_navigation_keys(self):
         sessions = [Session('$0', 'a/one', '/jobs'), Session('$1', 'a/two', '/jobs'),

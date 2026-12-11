@@ -112,7 +112,12 @@
   pane with separate subprocesses on each sidebar refresh. Ignore stale process
   IDs and dead panes. Attention/finished states classify pending native alerts;
   hide them when alerts are cleared, while working stays visible independently.
-  Preserve tmux's native alert monitoring/clearing behavior.
+  Keep live registered team members visible when idle, ordered lead/teammate 1/
+  teammate 2 and styled dim without a status symbol; non-team idle agents stay
+  hidden. Verify membership against window assignments, launch and registration
+  metadata, and the live pane process session in the same batched snapshot.
+  Idle team rows must not mask unrelated native alerts or create window-status
+  activity. Preserve tmux's native alert monitoring/clearing behavior.
 - Checkout rows use stable session IDs and checkout paths; associated windows use
   explicit window metadata, never shell cwd or branch names. Open windows lazily,
   revalidate containment before opening, and never destroy content on checkout removal.

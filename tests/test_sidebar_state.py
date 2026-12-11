@@ -41,6 +41,22 @@ class SnapshotEncodingTests(unittest.TestCase):
         self.assertEqual(set(data), {"sessions", "windows", "publisher", "indicators", "checkout_windows",
                                     "checkouts", "git_statuses", "previous_sessions"})
 
+    def test_idle_team_agents_round_trip_without_promoting_parent_activity(self):
+        agents = tuple(Window("$1", "@2", 1, "team", "idle", f"%{index}",
+                              title=role, pane_index=index)
+                       for index, role in enumerate(("Lead", "Teammate 1", "Teammate 2")))
+        for state in ("idle", "alert", "working"):
+            with self.subTest(state=state):
+                snapshot = SidebarSnapshot(
+                    sessions=[Session("$1", "project", "/project")],
+                    activity=ActivitySnapshot([Window("$1", "@2", 1, "team", state, agents=agents)],
+                                              "%4", {("$1", "@2"): ""}),
+                )
+                received = _decode(_encode(snapshot))
+                self.assertEqual(received, snapshot)
+                self.assertIsNone(received.activity.windows[0].pane)
+                self.assertEqual([agent.state for agent in received.activity.windows[0].agents], ["idle"] * 3)
+
     def test_current_schema_requires_complete_fields(self):
         data = json.loads(_encode(SidebarSnapshot()))
         for field in ("sessions", "windows", "git_statuses", "previous_sessions"):
@@ -170,6 +186,34 @@ class SidebarSnapshotTests(unittest.TestCase):
             self.assertEqual(warmed.git_statuses, expected)
             self.assertEqual(warmed.checkouts, snapshot.checkouts)
             self.assertEqual(last_reader.snapshot(), warmed)
+
+    def test_live_idle_team_agents_are_shared_without_duplicate_tmux_polls(self):
+        session = self.managed(self.tmux, "project", self.path)
+        launch = "a" * 32
+        pane = self.tmux.run("split-window", "-hd", "-t", session + ":", "-P", "-F", "#{pane_id}",
+                             "exec sleep 60 # " + launch)
+        window, pid = self.tmux.run("display-message", "-p", "-t", pane,
+                                    "#{window_id} #{pane_pid}").split()
+        # Missing reserved panes remain hidden; the one registered process is idle.
+        metadata = {"panes": [pane, "%999998", "%999999"],
+                    "team": {"id": "b" * 32, "directory": str(self.path), "retain_workers": True}}
+        self.tmux.run("set-option", "-w", "-t", window, "@workmux-team", json.dumps(metadata), ";",
+                      "set-option", "-p", "-t", pane, "@workmux_team_expected_launch", launch, ";",
+                      "set-option", "-p", "-t", pane, "@workmux_team_registration", f"{launch}:{pid}")
+        leader, follower = self.state(self.tmux), self.state(self.tmux)
+        with patch.object(Tmux, "sidebar_snapshot", autospec=True,
+                          side_effect=Tmux.sidebar_snapshot) as tmux_poll:
+            snapshot = leader.snapshot()
+            self.assertEqual(tmux_poll.call_count, 1)
+            self.assertEqual(follower.snapshot(), snapshot)
+            self.assertEqual(tmux_poll.call_count, 1)
+            [parent] = snapshot.activity.windows
+            self.assertEqual((parent.session, parent.id, parent.state, parent.pane),
+                             (session, window, "idle", None))
+            self.assertEqual([(agent.pane, agent.state) for agent in parent.agents], [(pane, "idle")])
+            self.assertEqual(snapshot.activity.indicators[(session, window)], "")
+            self.assertIs(follower.snapshot(), follower.current)
+            self.assertEqual(tmux_poll.call_count, 1)
 
     def test_crashed_producer_releases_lease_and_orphans_are_reaped(self):
         session = self.managed(self.tmux, "before", self.path)

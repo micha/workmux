@@ -14,7 +14,7 @@ from .sidebar_state import SidebarState
 from .status import WindowIndicators
 
 
-AGENT_ROW_STATES = ("working", "attention", "finished")
+AGENT_ROW_STATES = ("idle", "working", "attention", "finished")
 SNAPSHOT_INTERVAL = 0.4
 HEART_PERIOD_SECONDS = 1.0
 HEART_TRANSITIONS = ((0.7, True), (0.8, False), (0.9, True))  # End offset, resting.
@@ -82,11 +82,11 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
                  git_statuses: dict[str, GitStatus | None] | None = None,
                  checkouts: dict[str, tuple[str, ...]] | None = None,
                  checkout_windows: dict[tuple[str, str], str] | None = None) -> list[SidebarRow]:
-    """Stable-ID tree of sessions, discovered checkouts, and active/alert windows."""
+    """Stable-ID tree of sessions, checkouts, visible agents, and native alerts."""
     git_statuses, checkouts, checkout_windows = git_statuses or {}, checkouts or {}, checkout_windows or {}
     children = {}
     for window in windows:
-        if window.state in SIDEBAR_INDICATORS:
+        if window.agents or window.state in SIDEBAR_INDICATORS:
             children.setdefault(window.session, []).append(window)
     names = []
     for session in sessions:
@@ -105,8 +105,11 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
                                git_status=git_statuses.get(session.id), prefix=prefix))
         child_prefix = ("│ " if continues else "  ") if group else ""
         directories = tuple(sorted(set(checkouts.get(session.id, ()))))
-        entries = [agent for window in sorted(children.get(session.id, []), key=lambda window: window.index)
-                   for agent in window.agents or (window,)]
+        entries = []
+        for window in sorted(children.get(session.id, []), key=lambda window: window.index):
+            entries.extend(window.agents or (window,))
+            if window.agents and window.state == "alert":
+                entries.append(window)  # Idle team panes must not hide an unrelated native alert.
         total = len(directories) + len(entries)
         for index, directory in enumerate(directories):
             last = index == total - 1
@@ -378,7 +381,7 @@ def run_sidebar(tmux: Tmux, pane_id: str) -> None:
                         attribute = 0
                     elif row.header:
                         attribute = curses.A_DIM
-                    elif row.session != pane.session:
+                    elif row.state == "idle" or row.session != pane.session:
                         attribute |= curses.A_DIM
                     elif current or row.state in ("attention", "alert"):
                         attribute |= curses.A_BOLD

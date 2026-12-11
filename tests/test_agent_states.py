@@ -10,6 +10,11 @@ from workmux.core import Pane, Window, Tmux, WorkmuxError, Session, _agent_state
 from workmux.sidebar import SidebarRow, draw_row, sidebar_rows, status_attributes
 
 
+def activity_rows(output):
+    """Supply empty team-registration columns for ordinary activity fixtures."""
+    return "\n".join("\t" * 5 + line for line in output.split("\n"))
+
+
 class AgentStateTests(unittest.TestCase):
     def test_valid_reports_and_process_lifetime(self):
         self.assertEqual(_agent_state('{"state":"working"}', {}), "working")
@@ -35,7 +40,7 @@ class AgentStateTests(unittest.TestCase):
             self.assertIsNone(_agent_state('{"state":"working","pid":123}', {}))
 
     def test_snapshot_aggregates_priority_and_native_alerts_in_one_call(self):
-        output = (
+        output = activity_rows(
             '$1\t@1\t2\t!\t%1\t\t0\t{"state":"finished"}\t\t\t\tbuild\n'
             '$1\t@1\t2\t!\t%2\t\t0\t{"state":"working"}\t\t\t\tbuild\n'
             '$1\t@1\t2\t!\t%3\t\t0\t{"state":"attention"}\t\t\t\tbuild\n'
@@ -62,7 +67,7 @@ class AgentStateTests(unittest.TestCase):
     def test_passive_states_disappear_when_native_alert_is_cleared(self):
         for state in ("attention", "finished", "working"):
             with self.subTest(state=state):
-                line = '$0\t@0\t1\t{flags}\t%0\t\t0\t' + json.dumps({"state": state}) + '\t\t\t\twork'
+                line = activity_rows('$0\t@0\t1\t{flags}\t%0\t\t0\t' + json.dumps({"state": state}) + '\t\t\t\twork')
                 with patch.object(Tmux, "run", side_effect=[line.replace("{flags}", "!"),
                                                            line.replace("{flags}", "*")]) as run:
                     tmux = Tmux()
@@ -74,20 +79,20 @@ class AgentStateTests(unittest.TestCase):
                     self.assertEqual(run.call_count, 2)  # Snapshotting does not mutate reports/options.
 
     def test_cleared_attention_falls_back_to_another_working_agent(self):
-        output = ('$0\t@0\t1\t*\t%0\t\t0\t{"state":"attention"}\t\t\t\twork\n'
+        output = activity_rows('$0\t@0\t1\t*\t%0\t\t0\t{"state":"attention"}\t\t\t\twork\n'
                   '$0\t@0\t1\t*\t%1\t\t0\t{"state":"working"}\t\t\t\twork')
         with patch.object(Tmux, "run", return_value=output):
             self.assertEqual(Tmux().attention_windows(), [Window("$0", "@0", 1, "work", "working", "%1",
                 agents=(Window("$0", "@0", 1, "work", "working", "%1"),))])
 
     def test_stale_pid_does_not_mask_native_alert_and_window_name_keeps_tabs(self):
-        output = '$0\t@0\t1\t!\t%0\t\t0\t{"state":"working","pid":123}\t\tstale title\tstale border\tname\twith tab'
+        output = activity_rows('$0\t@0\t1\t!\t%0\t\t0\t{"state":"working","pid":123}\t\tstale title\tstale border\tname\twith tab')
         with patch.object(Tmux, "run", return_value=output), \
                 patch("workmux.core.os.kill", side_effect=ProcessLookupError):
             self.assertEqual(Tmux().attention_windows(), [Window("$0", "@0", 1, "name\twith tab", "alert")])
 
     def test_titles_follow_winning_agent_and_empty_titles_fall_back(self):
-        output = ('\u00240\t@0\t1\t!\t%0\t\t0\t{"state":"working"}\t\tworker\t\twork\n'
+        output = activity_rows('\u00240\t@0\t1\t!\t%0\t\t0\t{"state":"working"}\t\tworker\t\twork\n'
                   '\u00240\t@0\t1\t!\t%1\t\t0\t{"state":"attention"}\t\tπ - workmux\t\twork\n'
                   '\u00240\t@0\t1\t!\t%2\t1\t0\t{"state":"attention"}\t\tsidebar\t\twork\n'
                   '\u00240\t@0\t1\t!\t%3\t\t1\t{"state":"attention"}\t\tdead\t\twork')
@@ -113,7 +118,7 @@ class AgentStateTests(unittest.TestCase):
         self.assertEqual(rows[-1].key, ('$0', '%0'))
 
     def test_pane_indexes_are_display_only_and_native_alerts_keep_window_index(self):
-        output = ('$0\t@0\t2\t!\t%7\t\t0\t{"state":"working","root":"/jobs/repo"}\t0\tleft\t\twork\n'
+        output = activity_rows('$0\t@0\t2\t!\t%7\t\t0\t{"state":"working","root":"/jobs/repo"}\t0\tleft\t\twork\n'
                   '$0\t@0\t2\t!\t%9\t\t0\t{"state":"attention","root":"/jobs/repo"}\t3\tright\t\twork\n'
                   '$0\t@1\t4\t!\t%8\t\t0\t\t1\tshell\t\tlogs')
         session = Session('$0', 'session', '/jobs')
@@ -134,7 +139,7 @@ class AgentStateTests(unittest.TestCase):
         self.assertTrue(changed[1].text.endswith('2.5:right'))
 
     def test_native_alerts_do_not_use_unreported_pane_titles(self):
-        line = '$0\t@0\t1\t!\t%0\t\t0\t\t\tterminal title\tterminal border\twork'
+        line = activity_rows('$0\t@0\t1\t!\t%0\t\t0\t\t\tterminal title\tterminal border\twork')
         with patch.object(Tmux, 'run', return_value=line):
             self.assertEqual(Tmux().attention_windows(), [Window('$0', '@0', 1, 'work', 'alert')])
 
@@ -165,7 +170,7 @@ class AgentStateTests(unittest.TestCase):
                 report['root'] = root
             if pid is not None:
                 report['pid'] = pid
-            return f'$1\t@1\t1\t!\t{pane}\t\t{dead}\t{json.dumps(report)}\t\t\t\twork'
+            return activity_rows(f'$1\t@1\t1\t!\t{pane}\t\t{dead}\t{json.dumps(report)}\t\t\t\twork')
 
         output = '\n'.join([line('%1', 'attention', '/job/api'),
                             line('%2', 'working', '/job/ui'),
@@ -200,7 +205,7 @@ class AgentStateTests(unittest.TestCase):
                     # Passive reports still follow native alert visibility.
                     report = json.dumps({'state': 'finished', 'root': '/elsewhere'})
                     lines.append(f'$1\t@1\t1\t{flags}\t%9\t\t0\t{report}\t9\tpassive\t\twork')
-                    with patch.object(Tmux, 'run', return_value='\n'.join(lines)):
+                    with patch.object(Tmux, 'run', return_value=activity_rows('\n'.join(lines))):
                         windows = Tmux().attention_windows()
                     rows = sidebar_rows([session], windows,
                                         checkouts={'$1': ('/job/api', '/job/ui')})
@@ -217,7 +222,7 @@ class AgentStateTests(unittest.TestCase):
             Tmux().report_agent_state('%4', 'working', root=['/job/api', '/job/api/src', '/job/api'])
             report = json.loads(run.call_args.args[5])
         self.assertEqual(report, {'state': 'working', 'roots': ['/job/api', '/job/api/src']})
-        line = '$0\t@0\t1\t*\t%4\t\t0\t' + json.dumps(report) + '\t\t\t\twork'
+        line = activity_rows('$0\t@0\t1\t*\t%4\t\t0\t' + json.dumps(report) + '\t\t\t\twork')
         with patch.object(Tmux, 'run', return_value=line):
             self.assertEqual(Tmux().attention_windows()[0].roots, ('/job/api', '/job/api/src'))
         with patch('workmux.cli.Tmux') as tmux:
@@ -244,6 +249,92 @@ class AgentStateTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True), patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self.assertEqual(main(["agent", "state", "idle"]), 1)
             self.assertIn("--pane", stderr.getvalue())
+
+
+class IdleTeamSnapshotTests(unittest.TestCase):
+    panes = ("%3", "%1", "%2")
+    launch = "a" * 32
+    metadata = json.dumps({"panes": panes, "team": {
+        "id": "b" * 32, "directory": "/jobs", "retain_workers": False}})
+
+    def row(self, pane, *, report="", metadata=None, leader="123", expected=None,
+            registration=None, valid="1", sidebar="", dead="0", flags="*", session="$0"):
+        return "\t".join((self.metadata if metadata is None else metadata, leader,
+                          self.launch if expected is None else expected,
+                          self.launch + ":456" if registration is None else registration,
+                          valid, session, "@0", "1", flags, pane, sidebar, dead, report,
+                          pane[1:], "title " + pane, " #[bold]border " + pane + "#[default] ", "team"))
+
+    def snapshot(self, output, identity=(100, "S", 122, 123)):
+        with patch.object(Tmux, "run", return_value=output) as run, \
+                patch("workmux.teams.process_details", return_value=identity):
+            windows = Tmux().attention_windows()
+        run.assert_called_once()
+        return windows
+
+    def test_registered_team_is_visible_before_any_activity_report_in_role_order(self):
+        [parent] = self.snapshot("\n".join(self.row(pane) for pane in reversed(self.panes)))
+        self.assertEqual((parent.state, parent.pane, parent.title), ("idle", None, None))
+        self.assertEqual([(agent.pane, agent.state, agent.title) for agent in parent.agents],
+                         [(pane, "idle", "border " + pane) for pane in self.panes])
+        self.assertTrue(all(agent.roots == () for agent in parent.agents))
+
+    def test_role_order_does_not_change_active_priority_or_ordinary_agent_order(self):
+        lines = [self.row(pane, flags="!", report=json.dumps({"state": state}))
+                 for pane, state in zip(self.panes, ("working", "finished", "attention"))]
+        lines.extend(self.row(pane, flags="!", report=json.dumps({"state": state}))
+                     for pane, state in (("%8", "working"), ("%9", "attention"), ("%7", "finished")))
+        [parent] = self.snapshot("\n".join(reversed(lines)))
+        self.assertEqual((parent.state, parent.pane), ("attention", "%9"))
+        self.assertEqual([agent.pane for agent in parent.agents], [*self.panes, "%9", "%8", "%7"])
+        self.assertEqual([agent.state for agent in parent.agents],
+                         ["working", "finished", "attention", "attention", "working", "finished"])
+
+    def test_cleared_passive_reports_return_team_members_to_idle(self):
+        for state in ("attention", "finished"):
+            with self.subTest(state=state):
+                report = json.dumps({"state": state})
+                [before] = self.snapshot(self.row("%3", report=report, flags="!"))
+                [after] = self.snapshot(self.row("%3", report=report))
+                self.assertEqual((before.state, before.agents[0].state), (state, state))
+                self.assertEqual((after.state, after.pane, after.agents[0].state), ("idle", None, "idle"))
+                self.assertEqual(before.agents[0].pane, after.agents[0].pane)
+
+    def test_idle_member_does_not_mask_unclassified_native_alert(self):
+        [parent] = self.snapshot(self.row("%3", flags="!"))
+        self.assertEqual((parent.state, parent.pane), ("alert", None))
+        self.assertEqual([(agent.pane, agent.state) for agent in parent.agents], [("%3", "idle")])
+
+    def test_unregistered_invalid_stale_and_unassigned_idle_panes_are_hidden(self):
+        cases = ({"metadata": ""}, {"metadata": "not JSON"}, {"metadata": "{}"},
+                 {"metadata": self.metadata.replace('"%3"', '"%30"')},
+                 {"valid": "0"}, {"expected": ""}, {"expected": "bad"},
+                 {"registration": ""}, {"registration": "bad"},
+                 {"registration": "c" * 32 + ":456"}, {"registration": self.launch + ":0"},
+                 {"registration": self.launch + ":true"}, {"leader": "bad"},
+                 {"sidebar": "1"}, {"dead": "1"})
+        for fields in cases:
+            with self.subTest(fields=fields):
+                self.assertEqual(self.snapshot(self.row("%3", **fields)), [])
+        for identity in ((100, "Z", 122, 123), (100, "X", 122, 123), (100, "S", 122, 999)):
+            with self.subTest(identity=identity):
+                self.assertEqual(self.snapshot(self.row("%3"), identity=identity), [])
+        with patch.object(Tmux, "run", return_value=self.row("%3")), \
+                patch("workmux.teams.process_details", return_value=None), \
+                patch("workmux.teams.os.getsid", side_effect=ProcessLookupError):
+            self.assertEqual(Tmux().attention_windows(), [])
+
+    def test_linked_window_registration_probe_is_cached_and_portable(self):
+        output = self.row("%3") + "\n" + self.row("%3", session="$1")
+        with patch.object(Tmux, "run", return_value=output) as run, \
+                patch("workmux.teams.sys.platform", "darwin"), \
+                patch("workmux.teams.process_details") as details, \
+                patch("workmux.teams.os.getsid", return_value=123) as getsid:
+            windows = Tmux().attention_windows()
+        self.assertEqual([window.session for window in windows], ["$0", "$1"])
+        run.assert_called_once()
+        details.assert_not_called()
+        getsid.assert_called_once_with(456)
 
 
 class SidebarTreeTests(unittest.TestCase):

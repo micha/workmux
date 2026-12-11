@@ -356,17 +356,23 @@ Without color support the triangles look the same. On terminals that support
 dim text, the red heart repeats a double beat every second: dim for 700 ms,
 bright for 100 ms, dim for 100 ms, bright for 100 ms. The `✦` identifies an
 agent row. Each active agent pane gets its own row, even when several share a
-window. Selecting one focuses that pane, including in another session.
+window. Live registered Pi team members also stay visible while idle, with dim
+text and no gutter symbol. Selecting an agent focuses that pane, including in
+another session.
 
 Labels use `window.pane:title`, for example `2.1:build`, using the pane's terminal
 title or falling back to the window name. Rows follow window-index order beneath
-checkouts; within a window, attention comes before working, then finished. Renaming
-or rearranging panes does not break navigation. Idle windows without alerts are hidden.
+checkouts. Team members stay in lead, teammate 1, teammate 2 order; other agent
+rows show attention before working, then finished. Renaming or rearranging panes
+does not break navigation. Idle non-team agents and ordinary windows without
+alerts are hidden. Reserved or exited team panes are not shown as idle agents;
+clearing team assignments removes their idle rows without stopping their processes.
 
 **Attention and finished states require a pending tmux alert.** Clearing the alert
-hides those rows; working agents remain visible without an alert. Other native
-alerts appear when there is no applicable agent state. Workmux preserves tmux's
-normal alert monitoring and clearing behavior.
+hides non-team rows and returns live team members to their idle appearance;
+working agents remain visible without an alert. Other native alerts appear when
+there is no applicable agent state, including alongside idle team members.
+Workmux preserves tmux's normal alert monitoring and clearing behavior.
 
 Install the [Pi extension](#optional-pi-integration) for automatic reports.
 Agent states are explicitly reported, not guessed from running commands; stale

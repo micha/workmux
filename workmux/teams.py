@@ -911,9 +911,15 @@ class _Slot:
         return None
 
 
+# Shared by team discovery and the server-wide sidebar snapshot. Keep the
+# ownership guard identical without resolving sidebar panes one at a time.
+_LIVE_SLOT_FORMAT = "\t".join((*map(_var, ("pane_pid", EXPECTED, REGISTRATION)),
+                              _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"),
+                                   "#{!:#{@workmux-sidebar}}")))
+
+
 def _live_slots(tmux: Tmux, window: str, *, timeout: float | None = None) -> dict[str, _Slot]:
-    guard = _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"), "#{!:#{@workmux-sidebar}}")
-    fmt = "\t".join((*map(_var, ("pane_id", "pane_pid", EXPECTED, REGISTRATION)), guard))
+    fmt = _var("pane_id") + "\t" + _LIVE_SLOT_FORMAT
     slots = {}
     for line in tmux.run("list-panes", "-t", window, "-F", fmt, timeout=timeout).splitlines():
         fields = line.split("\t")

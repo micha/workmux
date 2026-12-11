@@ -633,20 +633,32 @@ IFS= read -r input
             self.assertEqual((result.returncode, result.stderr), (0, ''))
             return json.loads(result.stdout)
 
+        def idle_agents():
+            snapshot = self.tmux.sidebar_snapshot()
+            window = next((window for window in snapshot.activity.windows if window.id == master.window), None)
+            if window is None:
+                return []
+            self.assertEqual((window.state, window.pane), ('idle', None))
+            self.assertTrue(all(agent.state == 'idle' for agent in window.agents))
+            return [agent.pane for agent in window.agents]
+
         self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
+        self.assertEqual(idle_agents(), [master.id])  # Startup registration needs no activity report.
         _, master_pid = register(master.id)
         self.assertEqual(handle['lead_pid'], master_pid)
         self.assertEqual(team_status(self.tmux, master.id).splitlines()[0], f'lead\t{master.id} (PID {master_pid})')
         self.assertIsNone(status())  # The lead is not part of the teammate pair.
         first_report, first_pid = register(first)
         self.assertIsNone(status())  # Never publish a partial pair.
+        self.assertEqual(idle_agents(), [master.id, first])
         second_report, second_pid = register(second)
+        self.assertEqual(idle_agents(), [master.id, first, second])
         pair = {'teammate 1': first_pid, 'teammate 2': second_pid}
         self.assertEqual(status(), pair)
         self.assertIn(f'teammate 1\t{first} (PID {first_pid})', team_status(self.tmux, master.id))
         self.tmux.run('rename-window', '-t', master.window, 'Renamed team', ';',
                       'move-window', '-d', '-s', master.window, '-t', session + ':9')
-        for flags, expected in ((['--json'], pair), ([], team_status(self.tmux, master.id))):
+        for flags, expected_status in ((['--json'], pair), ([], team_status(self.tmux, master.id))):
             env = dict(os.environ)
             env.pop('TMUX', None)
             env.pop('TMUX_PANE', None)
@@ -654,33 +666,46 @@ IFS= read -r input
                                         '--window', master.window, *flags], env=env, capture_output=True,
                                        text=True, timeout=5)
             self.assertEqual((by_window.returncode, by_window.stderr), (0, ''))
-            self.assertEqual(json.loads(by_window.stdout) if flags else by_window.stdout.rstrip(), expected)
+            self.assertEqual(json.loads(by_window.stdout) if flags else by_window.stdout.rstrip(), expected_status)
         self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
         self.tmux.run('join-pane', '-hd', '-s', first, '-t', caller.id)
         self.assertIsNone(status())
+        self.assertEqual(idle_agents(), [master.id, second])
+        self.assertFalse(any(agent.pane == first for window in self.tmux.attention_windows()
+                             for agent in window.agents))
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', first, '#{E:@workmux-team-role}'), '')
         self.tmux.run('join-pane', '-hd', '-s', first, '-t', second)
         self.assertEqual(status(), pair)
+        self.assertEqual(idle_agents(), [master.id, first, second])  # Role order, not new pane order.
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', first, '#{E:@workmux-team-role}'),
                          'teammate 1')
 
         self.tmux.run('set-option', '-p', '-t', second, registration, '0' * 32 + f':{second_pid}')
         self.assertIsNone(status())
+        self.assertEqual(idle_agents(), [master.id, first])
         self.tmux.run('set-option', '-p', '-t', second, registration, second_report)
         self.tmux.run('set-option', '-p', '-t', first, registration, first_report.split(':')[0] + f':{second_pid}')
         self.assertIsNone(status())  # A live Pi in another pane is not the worker.
+        self.assertEqual(idle_agents(), [master.id, second])
         self.tmux.run('set-option', '-p', '-t', first, registration, first_report)
         self.assertEqual(status(), pair)
         os.kill(first_pid, signal.SIGTERM)
         eventually(lambda: status() is None)
+        self.assertEqual(idle_agents(), [master.id, second])
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', first, '#{pane_dead}'), '0')
+        self.tmux.run('respawn-pane', '-k', '-t', second, 'sleep 60')
+        self.assertEqual(idle_agents(), [master.id])  # Retained registration cannot authorize a new job.
 
         before = self.tmux.run('list-panes', '-t', master.window, '-F', '#{pane_id} #{pane_pid}')
         self.assertEqual(self.team_cli(master.id, 'clear').returncode, 0)
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', '#{pane_id} #{pane_pid}'), before)
-        for pane in (master.id, first, second):
+        self.assertEqual(idle_agents(), [])
+        for pane in (master.id, first):
             for option in (expected, registration):
                 self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, option), '')
+        # Clearing assignments must preserve metadata in the repurposed pane.
+        self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', second, registration), second_report)
+        self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', second, expected), second_report.split(':')[0])
 
     def test_team_new_wait_returns_registered_lead_child_not_an_unrelated_pid(self):
         session, caller, _ = self.session()
@@ -3083,6 +3108,73 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         set_border(' \t [#{pane_title}] ')
         self.tmux.run('set-option', '-w', '-t', first.window, 'pane-border-status', 'off')
         self.assertEqual(agent_labels(), titles)
+
+    def test_idle_team_uses_visible_border_labels_without_reports_and_clears_without_stopping(self):
+        session, content, sidebar = self.session()
+        launch = 'a' * 32
+        self.tmux.run('respawn-pane', '-k', '-t', content.id, 'exec sleep 60 # ' + launch)
+        ordinary = self.tmux.run('split-window', '-hdP', '-t', content.id, '-F', '#{pane_id}', 'sleep 60')
+        pid = self.tmux.run('display-message', '-p', '-t', content.id, '#{pane_pid}')
+        metadata = {'panes': [content.id, '%999998', '%999999'],
+                    'team': {'id': 'b' * 32, 'directory': self.temporary.name, 'retain_workers': False}}
+        self.tmux.run('set-option', '-w', '-t', content.window, '@workmux-team', json.dumps(metadata), ';',
+                      'set-option', '-p', '-t', content.id, '@workmux_team_expected_launch', launch, ';',
+                      'set-option', '-p', '-t', content.id, '@workmux_team_registration', f'{launch}:{pid}', ';',
+                      'set-option', '-p', '-t', content.id, '@workmux-team-role', 'Lead idle', ';',
+                      'select-pane', '-t', content.id, '-T', 'Pane title', ';',
+                      'select-pane', '-t', ordinary, '-T', 'Ordinary idle shell', ';',
+                      'set-option', '-w', '-t', content.window, 'pane-border-status', 'top', ';',
+                      'set-option', '-w', '-t', content.window, 'pane-border-format',
+                      ' #[bold]#{E:@workmux-team-role}#[default] ')
+        _, _, client = self.attach(session)
+        capture = lambda: self.tmux.run('capture-pane', '-p', '-t', sidebar.id)
+        eventually(lambda: ':Lead idle' in capture())
+        self.assertNotIn('Ordinary idle shell', capture())
+        self.assertTrue(any(line.startswith('  ') and ':Lead idle' in line for line in capture().splitlines()))
+        self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', content.id, '@workmux-agent'), '')
+
+        def agent():
+            [window] = self.tmux.sidebar_snapshot().activity.windows
+            self.assertEqual((window.state, window.pane), ('idle', None))
+            [row] = window.agents
+            self.assertEqual((row.pane, row.state), (content.id, 'idle'))
+            return row
+
+        self.assertEqual(agent().title, 'Lead idle')
+        self.tmux.run('set-option', '-w', '-t', content.window, 'pane-border-format',
+                      '#[bold]border\trole\r\n label#[default]')
+        self.assertEqual(agent().title, 'border role   label')
+        self.tmux.run('set-option', '-w', '-t', content.window, 'pane-border-status', 'off')
+        self.assertEqual(agent().title, 'Pane title')
+        self.tmux.select_window(session, content.window, sidebar.id, client, destination_pane=content.id)
+        self.assertTrue(self.tmux.pane(content.id).active)
+        self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', content.window,
+                                       '@workmux-agent-indicator'), '')
+
+        # A bell from the ordinary pane remains a separate native window row.
+        self.tmux.run('respawn-pane', '-k', '-t', ordinary, 'exec sh', ';',
+                      'select-pane', '-t', ordinary)
+        current = self.tmux.new_window(content.id, 'current')
+        current_sidebar = next(pane for pane in self.tmux.panes(self.tmux.pane(current).window) if pane.sidebar)
+        self.tmux.run('send-keys', '-t', ordinary, "printf '\\a'", 'Enter')
+        eventually(lambda: any(window.id == content.window and window.state == 'alert'
+                               for window in self.tmux.attention_windows()))
+        [alert] = self.tmux.sidebar_snapshot().activity.windows
+        self.assertEqual((alert.state, alert.pane, alert.agents[0].state), ('alert', None, 'idle'))
+        rows = sidebar_rows(self.tmux.sessions(), [alert])
+        self.assertEqual([(row.pane, row.state) for row in rows[1:]], [(content.id, 'idle'), (None, 'alert')])
+        current_capture = lambda: self.tmux.run('capture-pane', '-p', '-t', current_sidebar.id)
+        eventually(lambda: ':Pane title' in current_capture()
+                   and any(line.startswith('▲ ') for line in current_capture().splitlines()))
+        self.tmux.select_window(session, content.window, current_sidebar.id, client)
+        self.assertEqual(self.tmux.pane(session + ':').id, ordinary)  # Do not infer the idle team pane.
+        eventually(lambda: agent().state == 'idle')  # Native clearing keeps the team row.
+
+        before = self.tmux.run('list-panes', '-t', content.window, '-F', '#{pane_id} #{pane_pid}')
+        self.assertEqual(self.team_cli(content.id, 'clear').returncode, 0)
+        self.assertEqual(self.tmux.run('list-panes', '-t', content.window, '-F', '#{pane_id} #{pane_pid}'), before)
+        self.assertEqual(self.tmux.sidebar_snapshot().activity.windows, [])
+        eventually(lambda: '✦' not in capture())
 
     def test_split_agents_keep_own_titles_and_select_each_pane(self):
         session, content, sidebar = self.session()

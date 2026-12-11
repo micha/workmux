@@ -82,7 +82,7 @@ def _agent_state(value: str, alive: dict[int, bool]) -> str | None:
 _PANE_BORDER_VISIBLE = ("#{?#{m:*-floating,#{pane-border-status}},#{pane_floating_flag},"
                         "#{!=:#{pane-border-status},off}}")
 # list-panes evaluates formats in the pane's context without running #() jobs.
-_PANE_BORDER_TEXT = ("#{?#{&&:#{@workmux-agent}," + _PANE_BORDER_VISIBLE + "},"
+_PANE_BORDER_TEXT = ("#{?#{&&:#{||:#{@workmux-agent},#{@workmux_team_registration}}," + _PANE_BORDER_VISIBLE + "},"
                      "#{s/[\t\r\n]/ /;T:pane-border-format},}")
 _ACTIVITY_FORMAT = (
     "#{session_id}\t#{window_id}\t#{window_index}\t#{window_flags}\t#{pane_id}"
@@ -95,8 +95,17 @@ _SESSION_FORMAT = (
     "#{session_id}\t#{session_name}\t#{@workmux-dir}\t#{@workmux}"
     "\t#{@workmux-checkout-max-depth}"
 )
-_EXTENDED_ACTIVITY_FORMAT = "#{@workmux}\t#{@workmux-agent-indicator}\t" + _ACTIVITY_FORMAT
 _CHECKOUT_WINDOW_FORMAT = "#{session_id}\t#{window_id}\t#{@workmux-checkout}"
+
+
+def _activity_format(*, extended: bool = False) -> str:
+    # Import lazily: teams uses Tmux, while both readers share its portable
+    # launch-registration guard and process-identity checks.
+    from .teams import _LIVE_SLOT_FORMAT
+
+    prefix = "#{@workmux}\t#{@workmux-agent-indicator}\t" if extended else ""
+    return (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + _LIVE_SLOT_FORMAT
+            + "\t" + _ACTIVITY_FORMAT)
 
 
 @dataclass(frozen=True)
@@ -169,12 +178,12 @@ def _activity_snapshot(output: str) -> ActivitySnapshot:
         if len(fields) != 3:
             continue
         managed, indicator, row = fields
-        panes = row.split("\t", 11)
-        if len(panes) != 12:
+        panes = row.split("\t", 16)
+        if len(panes) != 17:
             continue
         rows.append(row)
         if managed == "1":
-            session, window, _, _, pane, sidebar, dead = panes[:7]
+            session, window, _, _, pane, sidebar, dead = panes[5:12]
             indicators.setdefault((session, window), indicator)
             if sidebar == "1" and dead != "1":
                 publishers.add(pane)
@@ -194,15 +203,21 @@ def _agent_title(pane_index: str, title: str, border: str) -> str | None:
 
 
 def _attention_windows(output: str) -> list[Window]:
+    from .teams import _ID, _Slot, _decode_team
+
     windows = {}
     roots = {}
     agents = {}
     alive = {}
+    assignments = {}
+    registrations = {}
+    roles = {}
     for line in output.split("\n"):
-        fields = line.split("\t", 11)
-        if len(fields) != 12:
+        fields = line.split("\t", 16)
+        if len(fields) != 17:
             continue
-        session, window, index, flags, pane, sidebar, dead, report, pane_index, title, border, name = fields
+        metadata, leader, expected, registration, valid = fields[:5]
+        session, window, index, flags, pane, sidebar, dead, report, pane_index, title, border, name = fields[5:]
         try:
             index = int(index)
         except ValueError:
@@ -211,6 +226,20 @@ def _attention_windows(output: str) -> list[Window]:
         native = "alert" if any(flag in flags for flag in "!#~") else "idle"
         current = windows.get(key, Window(session, window, index, name, native))
         state = _agent_state(report, alive) if sidebar != "1" and dead != "1" else None
+        role = None
+        if valid == "1" and sidebar != "1" and dead != "1" and re.fullmatch(_ID, expected):
+            if metadata not in assignments:
+                try:
+                    assignments[metadata] = _decode_team(metadata)[0]
+                except WorkmuxError:
+                    assignments[metadata] = []
+            if pane in assignments[metadata]:
+                identity = (leader, expected, registration)
+                if identity not in registrations:
+                    registrations[identity] = _Slot(*identity).pid()
+                if registrations[identity] is not None:
+                    role = assignments[metadata].index(pane)
+                    roles[(session, window, pane)] = role
         pane_roots = []
         if state:
             data = json.loads(report)
@@ -226,20 +255,26 @@ def _attention_windows(output: str) -> list[Window]:
         # Passive states classify pending alerts; working remains visible alone.
         if state in ("attention", "finished") and native != "alert":
             state = None
+        if state is None and role is not None:
+            state = "idle"
         if state:
             agent = Window(session, window, index, name, state, pane,
                         roots=tuple(pane_roots) if any(root is not None for root in pane_roots) else (),
                         title=_agent_title(pane_index, title, border),
                         pane_index=int(pane_index) if pane_index.isdecimal() else None)
             agents.setdefault(key, []).append(agent)
-            if _AGENT_PRIORITY[state] > _AGENT_PRIORITY.get(current.state, 0):
+            if _AGENT_PRIORITY.get(state, 0) > _AGENT_PRIORITY.get(current.state, 0):
                 current = agent
         windows[key] = current
-    return sorted((replace(window, agents=tuple(sorted(agents.get(key, ()),
-                                  key=lambda agent: -_AGENT_PRIORITY[agent.state])),
+
+    def agent_order(agent: Window) -> tuple[int, int]:
+        role = roles.get((agent.session, agent.id, agent.pane))
+        return (0, role) if role is not None else (1, -_AGENT_PRIORITY[agent.state])
+
+    return sorted((replace(window, agents=tuple(sorted(agents.get(key, ()), key=agent_order)),
                            roots=tuple(roots.get(key, ()))
                            if any(root is not None for root in roots.get(key, ())) else ())
-                   for key, window in windows.items() if window.state != "idle"),
+                   for key, window in windows.items() if window.state != "idle" or agents.get(key)),
                   key=lambda window: (window.session, window.index))
 
 
@@ -379,7 +414,7 @@ class Tmux:
     def sidebar_snapshot(self) -> SidebarSnapshot:
         """Collect all server-wide sidebar data with one client command queue."""
         output = self.run("list-sessions", "-F", "S\t" + _SESSION_FORMAT, ";",
-                          "list-panes", "-a", "-F", "P\t" + _EXTENDED_ACTIVITY_FORMAT, ";",
+                          "list-panes", "-a", "-F", "P\t" + _activity_format(extended=True), ";",
                           "list-windows", "-a", "-F", "W\t" + _CHECKOUT_WINDOW_FORMAT, ";",
                           "list-clients", "-F", "C\t#{session_id}\t#{client_last_session}",
                           missing_ok=True)
@@ -422,11 +457,11 @@ class Tmux:
 
     def attention_windows(self) -> list[Window]:
         """Aggregate agent reports and native alerts in one server-wide snapshot."""
-        return _attention_windows(self.run("list-panes", "-a", "-F", _ACTIVITY_FORMAT, missing_ok=True))
+        return _attention_windows(self.run("list-panes", "-a", "-F", _activity_format(), missing_ok=True))
 
     def activity_snapshot(self) -> ActivitySnapshot:
         """Read sidebar activity, publisher election, and window caches together."""
-        return _activity_snapshot(self.run("list-panes", "-a", "-F", _EXTENDED_ACTIVITY_FORMAT,
+        return _activity_snapshot(self.run("list-panes", "-a", "-F", _activity_format(extended=True),
                                            missing_ok=True))
 
     @staticmethod
