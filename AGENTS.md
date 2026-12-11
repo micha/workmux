@@ -135,8 +135,8 @@
 - Insert team windows after the caller without switching windows or modifying the
   caller's focus, panes, or layout. Let tmux handle insertion and renumbering.
   On setup failure, roll back the new window only if its remaining panes are
-  still owned. Plain team panes close on exit; managed worker panes must
-  remain available for reset. `team kill` invokes one native `kill-window`
+  still owned. Plain-origin panes close on exit after successful launch;
+  profile-origin worker panes remain available for reset. `team kill` invokes one native `kill-window`
   with the current pane ID or an explicit stable window ID. Require a window
   ID when selecting a server explicitly or running outside tmux. Do not check
   team/session metadata or signal processes separately. `team clear` must not
@@ -149,12 +149,23 @@
   arguments only to the lead and reset arguments only to both workers.
   Respect an explicit Pi name and do not inject a default when Pi arguments
   can reopen a Pi session. Treat Pi's `--` as the end of its options.
+- Every new team records its saved project directory and pane/process ownership.
+  Keep plain team creation and initial status portable; Linux `/proc` and pidfd
+  support is required only for reset and explicit profiles. Omitted `--profile`
+  on reset always launches plain Pi from the caller's PATH, regardless of team
+  origin or previous worker launch. Do not load profile configuration or reuse
+  earlier Pi arguments for a plain reset. Preserve origin-specific lifecycle:
+  successful resets restore closing-on-exit for plain-origin workers; profile-origin
+  workers retain their slots even after plain reset. After replacement begins,
+  failed or interrupted resets must leave owned worker panes retryable without
+  forgetting teardown obligations.
 - An explicit project profile runs trusted `.workmux/config.toml` shell code
   in the saved project directory. Profile creation launches only the lead;
   the first reset starts the reserved workers. Do not read project profiles
-  for ordinary status or plain team creation. Resolve a new profile before
-  stopping any workers; launch errors must leave panes retryable. Profile
-  commands must forward their arguments for naming and per-run Pi options.
+  for ordinary status or plain team creation/reset. Resolve a new launch and
+  validate the saved directory before stopping any workers; launch errors must
+  leave panes retryable. Profile commands must forward their arguments for naming
+  and per-run Pi options.
 - After setup, wait a bounded time for the matching interactive lead
   registration and emit one JSON object with `window_id`, `lead_pane_id`,
   and `lead_pid`. On registration failure, leave the window alone, emit a null
@@ -163,8 +174,9 @@
   allow a stable window ID, and keep status JSON limited to the teammate pair
   or null.
 - Publish a worker PID pair only for two live registered workers in their
-  assigned panes. Managed teams check pane and process ownership before
-  replacing workers and publish only pairs from the same committed generation.
+  assigned panes. Reset checks pane and process ownership before replacing
+  workers and publishes only pairs from the same committed generation,
+  including plain resets. Clear stale profile and mount metadata on plain launch.
   Never act on a missing or repurposed pane. Pi registers a matching launch
   only at interactive process startup, independently of activity and reload.
   Append only the shared and current-role guidance after verifying live

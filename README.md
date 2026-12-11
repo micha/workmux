@@ -504,6 +504,24 @@ Workmux does not set a default name for it. Pass `--name` (or `-n`) only if you
 want to rename it. `new` passes the arguments only to the lead and does not
 save them for later commands.
 
+On Linux with `/proc` and pidfd support, the original lead can replace both
+teammates in place:
+
+```sh
+workmux team reset 'Review fixes'
+```
+
+The required phase name supplies fresh Pi session names
+`NAME-teammate1` and `NAME-teammate2`. Put Pi arguments after `--`; reset passes
+them to both teammates, not the lead. An explicit Pi name overrides both
+defaults, and resumed Pi sessions are not renamed by default. Reset preserves
+the lead, window name, pane IDs, layout, focus, and zoom, and starts the workers
+in the project directory saved by `new`, not the reset caller's directory.
+Without `--profile`, reset always starts plain `pi` from the caller's `PATH`,
+even if the team or previous workers used a project profile. It does not read
+project configuration or reuse earlier Pi arguments. Plain team creation and
+status do not require Linux process-replacement support.
+
 `new` waits briefly for the interactive lead to register with the Workmux
 extension. A successful launch prints one JSON object to standard output:
 
@@ -556,8 +574,11 @@ calling pane. Pass a stable window ID when running outside tmux or using
 removes the window from all linked sessions. Success is silent.
 
 A plain team window also closes automatically after its last Pi pane exits;
-exiting the lead alone does not close the others. `workmux team clear`
-forgets role assignments but does not close the window or stop any process.
+exiting the lead alone does not close the others. This remains true after a
+successful reset, including a reset that explicitly selects a project profile.
+If replacement fails or is interrupted after it begins, Workmux retains the
+worker panes for diagnosis and retry. `workmux team clear` forgets role assignments and reset ownership
+but does not close the window or stop any process.
 
 For a short launcher guide, run `workmux team --help`.
 
@@ -606,7 +627,11 @@ This starts the lead and reserves two empty worker panes. From the lead, run
 `workmux team reset --profile design 'Design startup checks'` to start both
 workers. For the build phase, run
 `workmux team reset --profile build 'Implement startup checks'` to replace
-both workers without renaming the window or restarting the lead.
+both workers without renaming the window or restarting the lead. These profiles
+can also be selected when resetting a team created without a profile. To return
+to plain Pi, omit `--profile`: `workmux team reset 'Review implementation'`.
+Workmux never chooses a reset profile automatically from the team's origin or
+its previous phase.
 `workmux team status` shows the reserved panes or their profiles and any
 explicit mount rules reported by the launcher. `status --json` returns `null` until
 both workers register, then returns their Pi PID pair. Successful reset prints
@@ -615,7 +640,7 @@ the new pair in the same format.
 The required phase name is the base for the fresh worker Pi session names:
 `NAME-teammate1` and `NAME-teammate2`. An explicit Pi name overrides those
 defaults for both workers, and a resumed Pi session is not renamed by default.
-For example,
+This naming behavior is the same with and without `--profile`. For example,
 `workmux team reset --profile design 'Design startup checks' -- --name 'Design review'`
 uses `Design review` for both workers. In a command-only profile, the command
 receives Pi arguments as shell positional parameters. Use `"$@"` to forward
@@ -626,14 +651,15 @@ Selecting a profile runs project-controlled shell code, just like running a
 project script. Workmux reads `.workmux/config.toml` from the directory saved
 at creation and runs each chosen `command` there with non-login `sh -c`.
 Environment expansion and quoting follow normal shell rules. There is no
-user-wide config or fallback; `team new` without `--profile` and `team status`
-do not load profile files. A custom command should start a fresh foreground
-interactive Pi by default and preserve the tmux and Workmux environment. Pass
+user-wide config or fallback; `team new` and `team reset` without `--profile`,
+and all `team status` calls, do not load profile files. A custom command should
+start a fresh foreground interactive Pi by default and preserve the tmux and
+Workmux environment. Pass
 Pi naming and resume options through the team command. Only those per-run
 options determine whether Workmux supplies a default `--name`. If a profile
 always resumes a Pi session and forwards the default name, Pi can rename that
-existing Pi session. Workers need `tmux` on their `PATH`, access to the tmux socket and the
-installed Pi extension, and PIDs visible to Workmux. Workmux sets
+existing Pi session. Workers need `tmux` on their `PATH`, access to the tmux
+socket and the installed Pi extension, and PIDs visible to Workmux. Workmux sets
 `WORKMUX_TEAM_PROFILE` and
 `WORKMUX_TEAM_ROLE` for the command, and a unique `WORKMUX_TEAM_LAUNCH_ID` for
 each Pi launch.
@@ -660,15 +686,15 @@ A failed reset prints diagnostics without publishing a partial pair. Workmux
 can check that the profile exists before stopping workers, but cannot predict
 whether an arbitrary shell command will succeed. Review any failure output in
 the worker panes and retry with a corrected profile. Workmux refuses to replace
-missing or repurposed panes. Exited worker panes stay available for reset.
-Profile commands must not leave background jobs behind: Workmux checks that
-pane leaders and registered Pi processes exit, not that every descendant has
-stopped. Close the window (for example, with `workmux team kill`) to end a managed
-team, or use `workmux team clear` to forget its assignments without stopping
+missing, moved, or repurposed panes and verifies ownership again when replacing
+them. Teams created with `team new --profile` retain their worker panes on exit,
+even after a plain reset. Teams created without a profile close worker panes
+normally after a successful reset; once a worker pane is gone, reset cannot
+recreate it. Profile commands must not leave background jobs behind: Workmux
+checks that pane leaders and registered Pi processes exit, not that every
+descendant has stopped. Close the window (for example, with `workmux team kill`)
+to end a team, or use `workmux team clear` to forget its assignments without stopping
 any process.
-
-Teams created with the former standalone launcher are not migrated. Close
-those windows and create teams using project profiles instead.
 
 #### Mark team windows in the status bar
 

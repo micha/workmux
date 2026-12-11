@@ -445,7 +445,11 @@ IFS= read -r input
         widths = [column[1] for column in columns[1:]]
         self.assertLessEqual(max(widths) - min(widths), 1)
         data = self.tmux.run("show-options", "-wqv", "-t", master.window, "@workmux-team")
-        self.assertEqual(json.loads(data), {"panes": [master.id, first, second]})
+        metadata = json.loads(data)
+        self.assertEqual(metadata['panes'], [master.id, first, second])
+        self.assertRegex(metadata['team']['id'], r'^[0-9a-f]{32}$')
+        self.assertEqual(metadata['team']['directory'], str(directory))
+        self.assertFalse(metadata['team']['retain_workers'])
         status = f"lead\t{master.id} (PID {handle['lead_pid']})\nteammate 1\t{first}\nteammate 2\t{second}"
         self.assertEqual(team_status(self.tmux, sidebar), status)
         self.assertEqual(team_status(self.tmux, sidebar, as_json=True), 'null')
@@ -775,7 +779,8 @@ IFS= read -r input
         first = self.tmux.split(lead.id, "right")
         second = self.tmux.split(first, "right")
         panes = [lead.id, first, second]
-        data = json.dumps({"name": "Existing Team", "panes": panes})
+        data = json.dumps({"name": "Existing Team", "panes": panes,
+                           "team": {"id": "a" * 32, "directory": self.temporary.name, "retain_workers": False}})
         legacy_labels = "".join("#{?#{==:#{s/^%//:pane_id}," + pane[1:] + "}," + role + ",}"
                                 for pane, role in zip(panes, ("master", "slave 1", "slave 2")))
         pane_format = "#{@workmux-team-name}:#{E:@workmux-team-role}"
@@ -1077,6 +1082,289 @@ signal.pause()
         self.assertEqual(self.tmux.run('display-message', '-p', '-t', master.id, '#{window_name}'), 'Task title')
         self.assertEqual(self.tmux.run('list-panes', '-t', master.window, '-F', fmt), layout)
         self.assertEqual(int(self.tmux.run('display-message', '-p', '-t', master.id, '#{pane_pid}')), master_pid)
+
+    def resettable_team(self, *, profile_origin=False):
+        if sys.platform != 'linux' or not hasattr(os, 'pidfd_open'):
+            self.skipTest('team reset requires Linux pidfds')
+        root = Path(self.temporary.name)
+        directory = root / "reset project ' ; $ #{pane_id}"
+        config = directory / '.workmux' / 'config.toml'
+        config.parent.mkdir(parents=True)
+        executable = self.fake_team_pi()
+        script = root / 'reset pi.py'
+        script.write_text(f'''
+import json, os, signal, subprocess, sys
+from pathlib import Path
+root = Path({str(root)!r})
+pane = os.environ['TMUX_PANE']
+launch = os.environ['WORKMUX_TEAM_LAUNCH_ID']
+profile = os.environ.get('WORKMUX_TEAM_PROFILE', '')
+record = [os.environ['WORKMUX_TEAM_ROLE'], sys.argv[1:], os.getcwd(), os.getpid(), profile]
+(root / (launch + '.json')).write_text(json.dumps(record))
+command = ['tmux', '-S', os.environ['TMUX'].rsplit(',', 2)[0], 'set-option', '-p', '-t', pane]
+if profile:
+    subprocess.run([*command, '@workmux_team_mounts', json.dumps({{'read-only': [os.getcwd()]}})], check=True)
+subprocess.run([*command, '@workmux_team_registration', launch + ':' + str(os.getpid())], check=True)
+signal.pause()
+''')
+        executable.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
+        path = patch.dict(os.environ, PATH=f'{executable.parent}{os.pathsep}{os.environ["PATH"]}')
+        path.start()
+        self.addCleanup(path.stop)
+        definition = 'command = \'exec pi "$@"\'\n'
+        config.write_text('[team.profiles.lead]\n' + definition + '[team.profiles.design]\n' + definition
+                          if profile_origin else '[malformed')
+        session, caller, _ = self.session()
+        options = ('--profile', 'lead') if profile_origin else ()
+        lead_args = ('--name', 'Original lead', '--append-system-prompt', 'lead-only value')
+        created = self.team_cli(caller.id, 'new', *options, 'Original task', '--', *lead_args, cwd=directory)
+        self.assertEqual((created.returncode, created.stderr), (0, ''))
+        handle = json.loads(created.stdout)
+        lead = self.tmux.pane(handle['lead_pane_id'])
+        ids = json.loads(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux-team'))['panes']
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
+        return lead, ids[1:], directory, config, handle
+
+    def reset_launch_record(self, pane):
+        token = self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch')
+        record = Path(self.temporary.name) / (token + '.json')
+        return json.loads(eventually(lambda: record.exists() and record.read_text()))
+
+    def test_plain_team_resets_plain_profile_plain_without_changing_lead_or_layout(self):
+        lead, workers, directory, config, handle = self.resettable_team()
+        initial = json.loads(eventually(lambda: (value := team_status(self.tmux, lead.id, as_json=True)) != 'null'
+                                      and value))
+        self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux_team_generation'), '')
+        fmt = '#{pane_id} #{pane_left} #{pane_width} #{pane_active} #{window_layout} #{window_zoomed_flag}'
+        self.tmux.run('resize-pane', '-Z', '-t', lead.id)
+        before = self.tmux.run('list-panes', '-t', lead.window, '-F', fmt)
+        args = ('--append-system-prompt', "literal ; $ ' #{pane_id}", '', '--', '--resume')
+        plain = self.team_cli(lead.id, 'reset', 'Plain phase', '--', *args, cwd=directory.parent)
+        self.assertEqual((plain.returncode, plain.stderr), (0, ''))
+        previous = json.loads(plain.stdout)
+        self.assertTrue(set(initial.values()).isdisjoint(previous.values()))
+        for index, pane in enumerate(workers, 1):
+            self.assertEqual(self.reset_launch_record(pane),
+                             [f'teammate {index}', ['--name', f'Plain phase-teammate{index}', *args],
+                              str(directory), previous[f'teammate {index}'], ''])
+        config.write_text('[team.profiles.design]\ncommand = \'exec pi "$@"\'\n')
+        profiled = self.team_cli(lead.id, 'reset', '--profile', 'design', 'Profile phase')
+        self.assertEqual((profiled.returncode, profiled.stderr), (0, ''))
+        profile_pair = json.loads(profiled.stdout)
+        self.assertTrue(set(previous.values()).isdisjoint(profile_pair.values()))
+        self.assertEqual(team_status(self.tmux, lead.id).count('profile "design"'), 2)
+        self.assertEqual(team_status(self.tmux, lead.id).count('read-only:'), 2)
+        config.write_text('[malformed')
+        # Omission does not reuse the preceding profile or even parse its config.
+        with patch.dict(os.environ, WORKMUX_TEAM_PROFILE='stale lead profile'):
+            final = self.team_cli(lead.id, 'reset', 'Plain again', '--', '--resume', cwd=directory.parent)
+        self.assertEqual((final.returncode, final.stderr), (0, ''))
+        pair = json.loads(final.stdout)
+        self.assertEqual(pair, json.loads(team_status(self.tmux, lead.id, as_json=True)))
+        self.assertTrue(set(profile_pair.values()).isdisjoint(pair.values()))
+        status = team_status(self.tmux, lead.id)
+        self.assertNotIn('profile "design"', status)
+        self.assertNotIn('read-only:', status)
+        for index, pane in enumerate(workers, 1):
+            self.assertEqual(self.reset_launch_record(pane),
+                             [f'teammate {index}', ['--resume'], str(directory), pair[f'teammate {index}'], ''])
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'off')
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_profile'), '')
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_mounts'), '')
+        self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', fmt), before)
+        self.assertEqual(int(self.tmux.run('display-message', '-p', '-t', lead.id, '#{pane_pid}')), handle['lead_pid'])
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', lead.id, '#{window_name}'), 'Original task')
+
+    def test_plain_clear_preserves_processes_and_edited_retention(self):
+        lead, workers, _, _, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        self.tmux.run('set-option', '-p', '-t', workers[0], 'remain-on-exit', 'on')
+        fmt = '#{pane_id} #{pane_pid} #{remain-on-exit}'
+        before = self.tmux.run('list-panes', '-t', lead.window, '-F', fmt)
+        cleared = self.team_cli(lead.id, 'clear')
+        self.assertEqual((cleared.returncode, cleared.stdout, cleared.stderr), (0, '', ''))
+        self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', fmt), before)
+        for pane in (lead.id, *workers):
+            for option in ('@workmux_team_expected_launch', '@workmux_team_registration', '@workmux_team_owner',
+                           '@workmux_team_leader', '@workmux_team_start', '@workmux_team_profile', '@workmux_team_mounts'):
+                self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, option), '')
+        self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux-team'), '')
+        self.assertEqual(self.tmux.run('show-options', '-wqv', '-t', lead.window, '@workmux_team_id'), '')
+
+    def test_plain_failed_reset_clear_releases_worker_retention_but_preserves_edited_lead(self):
+        lead, workers, _, config, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        config.write_text('[team.profiles.broken]\ncommand = "exit 23"\n')
+        failed = self.team_cli(lead.id, 'reset', '--profile', 'broken', 'Failed phase')
+        self.assertEqual((failed.returncode, failed.stdout), (1, ''))
+        self.tmux.run('set-option', '-p', '-t', lead.id, 'remain-on-exit', 'on')
+        before = self.tmux.run('list-panes', '-t', lead.window, '-F', '#{pane_id} #{pane_pid}')
+        cleared = self.team_cli(lead.id, 'clear')
+        self.assertEqual((cleared.returncode, cleared.stdout, cleared.stderr), (0, '', ''))
+        self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', '#{pane_id} #{pane_pid}'), before)
+        self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', lead.id, 'remain-on-exit'), 'on')
+        for pane in workers:
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), '')
+
+    def test_plain_origin_failed_profile_reset_retains_slots_for_plain_retry(self):
+        lead, workers, _, config, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        config.write_text('[team.profiles.broken]\ncommand = "exit 23"\n')
+        failed = self.team_cli(lead.id, 'reset', '--profile', 'broken', 'Broken phase')
+        self.assertEqual((failed.returncode, failed.stdout), (1, ''))
+        self.assertIn('Worker startup failed', failed.stderr)
+        self.assertEqual(team_status(self.tmux, lead.id, as_json=True), 'null')
+        for pane in workers:
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'on')
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, '@workmux_team_expected_launch'), '')
+        config.write_text('[malformed')
+        retry = self.team_cli(lead.id, 'reset', 'Plain recovery')
+        self.assertEqual((retry.returncode, retry.stderr), (0, ''))
+        self.assertEqual(json.loads(retry.stdout), json.loads(team_status(self.tmux, lead.id, as_json=True)))
+        for pane in workers:
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'off')
+            self.assertEqual(self.reset_launch_record(pane)[-1], '')
+
+    def test_plain_reset_interruption_after_pending_commit_keeps_both_slots_retryable(self):
+        lead, workers, _, _, _ = self.resettable_team()
+        initial = json.loads(eventually(lambda: (value := team_status(self.tmux, lead.id, as_json=True)) != 'null'
+                                      and value))
+        code = '''
+import os, signal, sys
+from workmux import teams
+from workmux.core import Tmux
+def interrupt_before_closing_registration(*args):
+    os.kill(os.getpid(), signal.SIGKILL)
+teams._close_registration = interrupt_before_closing_registration
+teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], None, 'Interrupted plain phase')
+'''
+        interrupted = subprocess.run([sys.executable, '-c', code, self.socket, lead.id],
+                                     capture_output=True, text=True, timeout=8)
+        self.assertEqual((interrupted.returncode, interrupted.stdout, interrupted.stderr), (-signal.SIGKILL, '', ''))
+        self.assertEqual(team_status(self.tmux, lead.id, as_json=True), 'null')
+        for pane in workers:
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'on')
+            self.assertEqual(self.tmux.run('display-message', '-p', '-t', pane, '#{pane_dead}'), '0')
+        retry = self.team_cli(lead.id, 'reset', 'Recovered plain phase')
+        self.assertEqual((retry.returncode, retry.stderr), (0, ''))
+        self.assertTrue(set(initial.values()).isdisjoint(json.loads(retry.stdout).values()))
+        for pane in workers:
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'off')
+
+    def test_profile_origin_reserved_workers_can_reset_plain_and_keep_retryable_slots(self):
+        lead, workers, directory, config, handle = self.resettable_team(profile_origin=True)
+        self.assertEqual(team_status(self.tmux, lead.id).count('reserved; not started'), 2)
+        config.write_text('[malformed')
+        result = self.team_cli(lead.id, 'reset', 'Plain reserved', cwd=directory.parent)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        pair = json.loads(result.stdout)
+        for index, pane in enumerate(workers, 1):
+            self.assertEqual(self.reset_launch_record(pane),
+                             [f'teammate {index}', ['--name', f'Plain reserved-teammate{index}'],
+                              str(directory), pair[f'teammate {index}'], ''])
+            self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', pane, 'remain-on-exit'), 'on')
+        os.kill(pair['teammate 1'], signal.SIGTERM)
+        eventually(lambda: self.tmux.run('display-message', '-p', '-t', workers[0], '#{pane_dead}') == '1')
+        self.assertEqual(team_status(self.tmux, lead.id, as_json=True), 'null')
+        retry = self.team_cli(lead.id, 'reset', 'Plain retry', '--', '--name', 'Both workers')
+        self.assertEqual((retry.returncode, retry.stderr), (0, ''))
+        self.assertTrue(set(pair.values()).isdisjoint(json.loads(retry.stdout).values()))
+        for pane in workers:
+            self.assertEqual(self.reset_launch_record(pane)[1], ['--name', 'Both workers'])
+        self.assertEqual(int(self.tmux.run('display-message', '-p', '-t', lead.id, '#{pane_pid}')), handle['lead_pid'])
+
+    def test_plain_reset_preflight_preserves_workers_for_missing_pi_directory_and_foreign_panes(self):
+        lead, workers, directory, _, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        fmt = '#{pane_id} #{pane_pid} #{pane_start_command} #{@workmux_team_registration}'
+        before = self.tmux.run('list-panes', '-t', lead.window, '-F', fmt)
+        with patch('workmux.teams.shutil.which', return_value=None):
+            with self.assertRaisesRegex(WorkmuxError, 'pi was not found'):
+                reset_team(self.tmux, lead.id, None, 'Missing Pi')
+        renamed = directory.rename(directory.with_name('renamed'))
+        rejected = self.team_cli(lead.id, 'reset', 'Missing directory')
+        self.assertIn('Saved team directory is not accessible', rejected.stderr)
+        renamed.rename(directory)
+        rejected = self.team_cli(workers[0], 'reset', 'Wrong caller')
+        self.assertIn('original lead pane', rejected.stderr)
+        self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', fmt), before)
+        self.tmux.run('respawn-pane', '-k', '-t', workers[1], sys.executable, '-c', 'import signal; signal.pause()')
+        foreign = self.tmux.run('list-panes', '-t', lead.window, '-F', fmt)
+        rejected = self.team_cli(lead.id, 'reset', 'Foreign pane')
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
+        self.assertIn('teammate 2', rejected.stderr)
+        self.assertEqual(self.tmux.run('list-panes', '-t', lead.window, '-F', fmt), foreign)
+        self.tmux.run('break-pane', '-d', '-s', workers[1])
+        untouched = self.tmux.run('display-message', '-p', '-t', workers[0], fmt)
+        rejected = self.team_cli(lead.id, 'reset', 'Moved pane')
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
+        self.assertIn('pane is missing, moved', rejected.stderr)
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], fmt), untouched)
+        self.tmux.run('kill-pane', '-t', workers[1])
+        rejected = self.team_cli(lead.id, 'reset', 'Missing pane')
+        self.assertEqual((rejected.returncode, rejected.stdout), (1, ''))
+        self.assertIn('pane is missing, moved', rejected.stderr)
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], fmt), untouched)
+
+    def test_plain_reset_rechecks_lead_ownership_before_stopping_workers(self):
+        from workmux import teams
+
+        lead, workers, _, _, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        fmt = '#{pane_id} #{pane_pid} #{pane_start_command} #{@workmux_team_registration} #{remain-on-exit}'
+        before = [self.tmux.run('display-message', '-p', '-t', pane, fmt) for pane in workers]
+        run_generation = teams._run_generation
+        foreign = None
+
+        def repurpose_after_preflight(tmux, window, ids, team, previous, panes, launches):
+            nonlocal foreign
+            tmux.run('respawn-pane', '-k', '-t', lead.id, sys.executable, '-c', 'import signal; signal.pause()')
+            foreign = tmux.run('display-message', '-p', '-t', lead.id, fmt)
+            return run_generation(tmux, window, ids, team, previous, panes, launches)
+
+        with patch.object(teams, '_run_generation', side_effect=repurpose_after_preflight):
+            with self.assertRaisesRegex(WorkmuxError, 'changed'):
+                reset_team(self.tmux, lead.id, None, 'Lead changed')
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', lead.id, fmt), foreign)
+        self.assertEqual([self.tmux.run('display-message', '-p', '-t', pane, fmt) for pane in workers], before)
+
+    def test_plain_new_and_status_do_not_require_linux_process_replacement(self):
+        session, caller, _ = self.session()
+        executable = self.fake_team_pi(register_lead=True)
+        with (patch('workmux.teams.shutil.which', return_value=str(executable)),
+              patch('workmux.teams._require_linux', side_effect=AssertionError('plain new must stay portable')),
+              patch('workmux.teams._resolve_launch', side_effect=AssertionError('plain new must not read profiles')),
+              patch('workmux.teams.process_details', return_value=None),
+              patch('workmux.teams.process_stat', return_value=None)):
+            handle = new_team(self.tmux, caller.id, 'Portable startup')
+            self.assertEqual(handle.lead_pid, int(self.tmux.run('display-message', '-p', '-t', handle.lead_pane_id,
+                                                               '#{pane_pid}')))
+            self.assertEqual(team_status(self.tmux, handle.lead_pane_id, as_json=True), 'null')
+        self.assertEqual(self.tmux.pane(session + ':').id, caller.id)
+
+    def test_plain_reset_failure_does_not_edit_a_worker_moved_during_startup(self):
+        from workmux import teams
+
+        lead, workers, _, _, _ = self.resettable_team()
+        eventually(lambda: team_status(self.tmux, lead.id, as_json=True) != 'null')
+        moved = None
+        fmt = '#{window_id} #{@workmux_team_owner} #{@workmux_team_expected_launch} #{remain-on-exit}'
+
+        def move_during_startup(*args):
+            nonlocal moved
+            self.tmux.run('break-pane', '-d', '-s', workers[0])
+            moved = self.tmux.run('display-message', '-p', '-t', workers[0], fmt)
+            raise WorkmuxError('test moved worker during startup')
+
+        with patch.object(teams, '_registrations', side_effect=move_during_startup):
+            with self.assertRaisesRegex(WorkmuxError, 'test moved worker'):
+                reset_team(self.tmux, lead.id, None, 'Moved during startup')
+        self.assertIsNotNone(moved)
+        self.assertEqual(self.tmux.run('display-message', '-p', '-t', workers[0], fmt), moved)
+        self.assertNotEqual(self.tmux.pane(workers[0]).window, lead.window)
+        self.assertTrue(self.tmux.run('show-options', '-pqv', '-t', workers[0], '@workmux_team_expected_launch'))
+        self.assertEqual(self.tmux.run('show-options', '-pqv', '-t', workers[1], '@workmux_team_expected_launch'), '')
+        self.assertEqual(team_status(self.tmux, lead.id, as_json=True), 'null')
 
     def test_managed_reset_preserves_layout_focus_and_lead_after_reordering(self):
         master_args = ['--name', 'profile lead']
@@ -2542,7 +2830,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         selected_sidebar = self.tmux.pane(first + ":")
         # Wait for both rows before navigating; the first snapshot may predate the second session.
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", selected_sidebar.id)
-                   .startswith("\n ›1:first\n  2:second\n"))
+                   .splitlines()[:3] == ["", " ›1:first", "  2:second"])
         self.tmux.run("send-keys", "-t", selected_sidebar.id, "Down", "Enter")
         eventually(lambda: self.client_session(client) == second)
         self.assertFalse(self.tmux.pane(second + ":").sidebar)
@@ -2623,7 +2911,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.run("set-option", "-s", "focus-events", "on")
         master, _, client = self.attach(first)
         eventually(lambda: self.tmux.run("capture-pane", "-p", "-t", sidebar.id)
-                   .startswith("\n ›1:first\n  2:second\n"))
+                   .splitlines()[:3] == ["", " ›1:first", "  2:second"])
         # Second session is pane row 2, plus one top status row (SGR coordinates are 1-based).
         os.write(master, b"\x1b[<0;3;4M\x1b[<0;3;4m")
         eventually(lambda: self.client_session(client) == second)

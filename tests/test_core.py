@@ -12,8 +12,8 @@ from workmux.cli import main, resolve_session
 from workmux.core import (Pane, Tmux, WorkmuxError, Session, sidebar_width, tmux_argument,
                           validate_directory, validate_name)
 from workmux.sidebar import visible_offset
-from workmux.team_worker import _launch
-from workmux.teams import TeamRegistrationError, TeamStart, _named_pi_args, _resolve_launch
+from workmux.team_worker import REFUSED, SPAWN, _launch, main as worker_main
+from workmux.teams import TeamRegistrationError, TeamStart, _Slot, _named_pi_args, _resolve_launch
 
 
 class RetileTests(unittest.TestCase):
@@ -397,6 +397,32 @@ class InputTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(_named_pi_args(name, ()), ("--name", " " + name))
 
+    def test_plain_worker_ownership_handshake_does_not_require_procfs(self):
+        token = 'a' * 32 + '.' + 'b' * 32
+        for operation, expected in (('pi', 0), ('launch', REFUSED)):
+            with self.subTest(operation=operation), \
+                    patch.dict(os.environ, {SPAWN: token, 'TMUX': '/tmp/private,1,0', 'TMUX_PANE': '%2'}, clear=True), \
+                    patch('sys.argv', ['team_worker.py', token, '/private/tmux', '@1', operation, 'payload']), \
+                    patch('workmux.team_worker.process_stat', return_value=None), \
+                    patch('workmux.team_worker.subprocess.run', return_value=subprocess.CompletedProcess([], 0, 'owned\n', '')) as run, \
+                    patch('workmux.team_worker._launch', return_value=0) as launch:
+                self.assertEqual(worker_main(), expected)
+                self.assertNotIn(SPAWN, os.environ)
+                if operation == 'pi':
+                    launch.assert_called_once_with('payload')
+                    self.assertIn("@workmux_team_start ''", run.call_args.args[0][-1])
+                else:
+                    launch.assert_not_called()
+                    run.assert_not_called()
+
+    def test_plain_status_uses_portable_session_identity_without_procfs(self):
+        token = 'a' * 32
+        with patch('workmux.teams.sys.platform', 'darwin'), \
+                patch('workmux.teams.process_details', side_effect=AssertionError('no procfs on this platform')), \
+                patch('workmux.teams.os.getsid', return_value=123) as getsid:
+            self.assertEqual(_Slot('123', token, token + ':456').pid(), 456)
+            getsid.assert_called_once_with(456)
+
     def test_team_reset_uses_calling_pane_and_its_socket(self):
         socket = "/tmp/socket,with,commas"
         pair = '{"teammate 1": 172, "teammate 2": 173}'
@@ -411,6 +437,17 @@ class InputTests(unittest.TestCase):
             tmux.return_value.run.assert_called_once_with("display-message", "-p", "-t", "%3", "#{pid}")
             reset.assert_called_once_with(tmux.return_value, "%3", "phase ; two", "Design startup checks",
                                           pi_args=pi_args)
+            self.assertEqual(stdout.getvalue(), pair + "\n")
+
+    def test_team_reset_without_profile_uses_plain_pi_and_passes_only_current_arguments(self):
+        pair = '{"teammate 1": 172, "teammate 2": 173}'
+        with patch.dict(os.environ, {"TMUX": "/tmp/current,1234,0", "TMUX_PANE": "%3"}, clear=True), \
+                patch("workmux.cli.Tmux") as tmux, patch("workmux.teams.reset_team", return_value=pair) as reset, \
+                patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            tmux.return_value.run.return_value = "1234"
+            pi_args = ("--name", "Both workers", "", ";", "--", "literal prompt")
+            self.assertEqual(main(["team", "reset", "Plain phase", "--", *pi_args]), 0)
+            reset.assert_called_once_with(tmux.return_value, "%3", None, "Plain phase", pi_args=pi_args)
             self.assertEqual(stdout.getvalue(), pair + "\n")
 
     def test_team_reset_rejects_other_servers_and_missing_pane_context(self):
@@ -448,7 +485,7 @@ class InputTests(unittest.TestCase):
             new.assert_not_called()
 
     def test_team_new_and_reset_require_nonempty_names_and_separated_pi_arguments(self):
-        for options in (["new"], ["reset", "--profile", "phase"]):
+        for options in (["new"], ["reset"], ["reset", "--profile", "phase"]):
             for trailing, diagnostic in (([], "nonempty"), ([""], "nonempty"), ([" \t"], "nonempty"),
                                          (["Work name", "prompt"], "put Pi arguments after --"),
                                          (["Work name", "--profile", "other"], "put Pi arguments after --")):

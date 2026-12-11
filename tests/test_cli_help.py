@@ -81,9 +81,10 @@ class CliHelpTests(unittest.TestCase):
 
     def test_team_reset_help_explains_scope_and_output(self):
         help_text = self.help_text("team", "reset")
-        self.assert_mentions(help_text, "original lead pane", "Linux", "pidfd", "--profile", "phase name",
+        self.assert_mentions(help_text, "original lead pane", "Linux", "pidfd", "[--profile PROFILE]", "phase name",
                              "stop and replace both", "JSON", '"teammate 1"', '"teammate 2"', "no partial pair",
-                             "NAME-teammate1", "NAME-teammate2")
+                             "NAME-teammate1", "NAME-teammate2", "plain Pi", "Without --profile",
+                             "saved project directory", "workmux team reset 'Review parser'")
 
     def test_team_kill_help_explains_targeting_and_native_teardown(self):
         help_text = self.help_text("team", "kill")

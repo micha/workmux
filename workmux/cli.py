@@ -170,13 +170,16 @@ def parser() -> argparse.ArgumentParser:
     new_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments, metavar="NAME [-- PI_ARG ...]",
                           help="Nonempty task name: window name and default fresh Pi session name; Pi args go to lead only")
     reset_team = teams.add_parser(
-        "reset", help="Start or replace both managed teammates from their lead pane",
-        usage="%(prog)s [-h] --profile PROFILE NAME [-- PI_ARG ...]",
+        "reset", help="Start or replace both teammates from their original lead pane",
+        usage="%(prog)s [-h] [--profile PROFILE] NAME [-- PI_ARG ...]",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "From the original lead pane of a team created with team new --profile,\n"
-            "start both reserved teammates or stop and replace both existing ones.\n"
-            "The lead and window name stay unchanged. Omit --server and --socket.\n"
+            "From the original lead pane of any team, start reserved teammates or\n"
+            "stop and replace both existing ones. The lead and window name stay\n"
+            "unchanged. Omit --server and --socket.\n"
+            "\n"
+            "Without --profile, start plain Pi (pi on PATH), regardless of how the\n"
+            "team was created. No profile config is read or previous profile reused.\n"
             "\n"
             "Output on success: the new registered teammate PID pair as JSON on stdout.\n"
             '  {"teammate 1":172,"teammate 2":173}\n'
@@ -189,8 +192,10 @@ def parser() -> argparse.ArgumentParser:
             "and tmux on PATH at Pi startup."
         ),
         epilog=(
-            "Use only trusted profiles: the shell command runs in the project directory\n"
-            "saved by team new. Put --profile before the phase NAME and Pi args after --:\n"
+            "Launches use the saved project directory from team new. An explicit\n"
+            "--profile runs trusted shell code there. Put it before the phase NAME\n"
+            "and Pi args after --:\n"
+            "  workmux team reset 'Review parser'\n"
             "  workmux team reset --profile design 'Design checks' -- --name 'Design review'\n"
             "Fresh teammate Pi sessions default to NAME-teammate1 and NAME-teammate2.\n"
             "Profiles must forward \"$@\" to pass Pi args. Explicit naming or resume\n"
@@ -198,8 +203,8 @@ def parser() -> argparse.ArgumentParser:
         ),
     )
     reset_team.add_argument(
-        "--profile", required=True, metavar="PROFILE",
-        help="Run this teammate profile from the saved project's .workmux/config.toml",
+        "--profile", metavar="PROFILE",
+        help="Explicitly run this trusted profile from the saved project's .workmux/config.toml instead of plain Pi",
     )
     reset_team.add_argument("team_args", nargs=argparse.REMAINDER, action=_TeamArguments,
                             metavar="NAME [-- PI_ARG ...]",

@@ -2,7 +2,7 @@
 
 Acknowledge the task brief to whoever assigned it, whether a person or another agent. Confirm your understanding and raise questions or blockers with the assigner; don’t assume you have authority they haven’t given you.
 
-Discover the teammates’ registered Pi PIDs with `workmux team status --json`. If it returns `null`, there’s no current registered pair; don’t infer the PIDs from tmux panes or process listings. When starting or replacing managed teammates, give the reset a meaningful phase name, for example `workmux team reset --profile design 'Design startup checks'`.
+Discover the teammates’ registered Pi PIDs with `workmux team status --json`. If it returns `null`, there’s no current registered pair; don’t infer the PIDs from tmux panes or process listings. On Linux, start or replace both teammates from the original lead pane with a meaningful phase name, for example `workmux team reset 'Review startup checks'`. Without `--profile`, reset always starts plain Pi, regardless of earlier profiles. Select trusted project launch code explicitly when needed, for example `workmux team reset --profile design 'Design startup checks'`. Reset leaves the lead and window name unchanged; Pi arguments after `--` go only to both teammates.
 
 Delegate all task work to the teammates through the liaison, including investigation, implementation, review, and validation. Frame the task by giving the liaison the objective, constraints, what counts as done, and teammate 2’s PID. If the pair needs a decision or clarification, resolve it within your authority or ask the assigner, then relay the answer through the liaison.
 
