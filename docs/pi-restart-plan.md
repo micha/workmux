@@ -11,7 +11,8 @@ implementation; every available check remains required.
 
 Give `workmux pi restart` the same scope, readiness checks, table and optional
 popup as `workmux pi reload`, but start a fresh Pi runtime on the **current saved
-Pi conversation in each pane**. A primary use case is picking up a new Pi
+Pi conversation in each pane**, or replace a fresh persistent session before it
+has written conversation history. A primary use case is picking up a new Pi
 executable without reopening every conversation by hand.
 
 ```sh
@@ -34,7 +35,8 @@ workmux --socket /path/to/tmux.sock pi restart --popup CLIENT
   pager before sending requests. Use the title `Pi restart`. Exit 0 means the
   batch ran, not that every pane restarted. Keep normal CLI errors nonzero.
 - Report `Applied` only after the replacement extension confirms startup on the
-  intended conversation. This does not promise the TUI finished drawing, the
+  intended saved conversation or verifies fresh empty state with the intended
+  settings. This does not promise the TUI finished drawing, the
   executable version changed, or peer messaging is ready. A timeout means
   **unconfirmed**, not necessarily failed. Never repeat the restart automatically.
 
@@ -47,8 +49,9 @@ graceful process-image replacement, and replacement-only acknowledgment.
 Direct Node runtime flags and saved-header/active-cwd disagreement are refused;
 unknown restrictions are not silently discarded.
 
-Final required validation passed in the development environment and through an
-isolated pipx installation outside the checkout: **463 tests in each run, with
+The initial saved-session implementation's required validation passed in the
+development environment and through an isolated pipx installation outside the
+checkout: **463 tests in each run, with
 no skips**. Both runs include all five installed TypeScript fixtures and six
 real offline Pi tests. The real tests exercise the finished CLI, shell-child and
 direct-pane launches, repeated restart, literal/repeated arguments, custom
@@ -73,6 +76,63 @@ same conversation concurrently. No model-backed turns or credentials were used.
 Arbitrary Pi builds, launchers, other platforms, and Bubblewrap-namespace-specific
 restart have not been validated; the existing Bubblewrap launcher tests still
 pass. No personal tmux/Pi configuration or user profile was modified.
+
+## Fresh persistent session follow-up
+
+Pi 1.10.0 assigns a session ID, header and planned absolute filename before
+creating JSONL storage. Name/model/thinking setup entries remain only in memory
+until a user or assistant message is recorded. A missing file therefore does not
+by itself prove an ephemeral session or lost conversation.
+
+Restart now distinguishes two plans explicitly:
+
+- **Saved:** keep the existing exact readable-file, active-leaf and resumed-branch
+  checks. Missing or unreadable previously saved data must never become a fresh
+  session. Observe file persistence before asynchronous startup work and retain
+  that provenance across extension reload in Workmux-owned process-local state.
+- **Fresh persistent:** require a genuinely missing planned file, a valid matching
+  header without a parent conversation, a linear tree containing only known
+  name/model/thinking setup entries, and matching cwd/storage. Reject messages
+  of every role, custom state, compaction, usage, labels, abandoned branches,
+  unknown fields and uncertain launches. Missing files observed during
+  `session_start` with reason `resume`, `fork` or unknown remain ineligible even
+  after `/reload`. Reject `--no-session` and original
+  session selectors such as `--session` and `--session-id`. Never create JSONL
+  data, append marker entries or replay initial input to make a session eligible.
+
+A fresh plan launches a genuinely new empty identity without a session selector,
+retaining the current name, model, thinking level, session directory, cwd,
+environment and supported restrictions. Pi's offline `unknown/unknown` model
+sentinel is not passed as a selectable provider/model. Plain and profile-origin
+fresh teammates retain their names and ownership; restart never reruns profiles.
+Recompute the entire plan after claiming the request and immediately before
+shutdown so file, history, settings, executable and argument changes fail closed.
+
+The versioned one-use receipt records saved/fresh mode separately. Only matching
+interactive process startup may acknowledge a fresh request, and only with a
+new session ID, still-missing planned file, verified setup-only state and the
+intended settings digest. The same request/pane/PID/new-listener guards and
+replacement-only acknowledgment remain required. In-progress claims, reloads,
+wrong modes or settings, failed startup and absent markers are not success.
+
+Focused tests cover both shell-child and direct-pane fresh launches, repeated
+restart/reload, current names and selectable offline model/thinking changes,
+missing/unreadable saved files (including deleted setup-only storage), unsafe
+unsaved state, fresh named plain/profile teammates and subsequent worker reset.
+The installed TypeScript fixture independently tests eligibility, provenance
+across `/reload`, pre-shutdown races and fresh receipt mismatches. All fixtures
+use private sockets and temporary settings, without model calls or credentials.
+Final follow-up validation passed with **468 tests and no skips in each run**:
+`nix develop --command scripts/check.sh` and
+`nix develop --command scripts/check-install.sh`. The latter builds an isolated
+pipx installation and runs outside the checkout. Both include all five installed
+TypeScript fixtures and eleven real offline restart tests, including mixed
+saved/fresh/ephemeral batches and failed fresh execution. Cross-review verified
+current teammate names and model/thinking selection, strengthened persistence
+provenance across reload, and corrected fixture PID/server-exit races before
+agreement. No personal configuration or user profile was changed.
+
+The accepted readiness limitation and lack of rollback below are unchanged.
 
 ## Accepted readiness limitation
 
@@ -174,9 +234,10 @@ labels, process titles, cwd, or the latest file in a directory.
 
 - At request time use the **active** `ctx.sessionManager.getSessionFile()`,
   `getSessionId()` and `getLeafId()`. Resolve the exact absolute filename and
-  verify it exists as a readable regular file. A new session may have a filename
-  before there is a file. Skip missing, unreadable and ephemeral sessions before
-  shutdown. Never create a file to make a session eligible.
+  verify a saved session exists as a readable regular file. A new session may
+  have a filename before there is a file; only the explicit fresh-plan rules
+  above permit that case. Skip missing/unreadable saved data and ephemeral
+  sessions before shutdown. Never create a file to make a session eligible.
 - Resume with `--session <absolute-file>`. `--continue` may open another pane's
   conversation; `--resume` opens a picker. Do not reuse the original selector:
   the user may have used `/new`, `/resume` or `/fork` since startup.
@@ -270,7 +331,8 @@ one in-flight operation per runtime. A concrete minimal protocol:
 2. Prepare the resume plan before any destructive step. Claim `id:restarting:pid`
    only while the same pane, listener, capability, request and empty result still
    match in tmux. After awaits, recheck ownership, cancellation, deadline,
-   readiness and active session/leaf. On refusal replace **only that claim**
+   readiness and the full saved/fresh plan, including active session/leaf,
+   settings, file state and launch arguments. On refusal replace **only that claim**
    with the skip/failure status. No delayed restart when the pane becomes idle.
 3. Commit once: arm a one-use handoff, call `ctx.shutdown()` synchronously after
    the last check and let normal `session_shutdown` run. Abort the listener and
@@ -283,12 +345,14 @@ one in-flight operation per runtime. A concrete minimal protocol:
 4. In the synchronous exit hook call `process.execve` exactly once. Pass a
    one-use environment marker **only in the replacement environment**, containing
    the request identity, expected pane/PID and a digest of the expected session
-   identity/branch. Do not modify the old runtime's environment to arm it. No
+   identity/branch or fresh-plan settings, with explicit saved/fresh mode and
+   the source session ID digest. Do not modify the old runtime's environment to arm it. No
    asynchronous work at exit. If exec throws, emit a short sanitized diagnostic
    to the pane if possible; do not claim success or try a fallback command.
 5. On the next interactive `session_start` with reason `startup`, consume and
    remove the marker immediately, including malformed or expired values. Verify
-   the same pane, PID, exact request, claim and resumed identity. Register a new
+   the same pane, PID, exact request, claim and resumed identity, or the verified
+   empty fresh state with a new session ID and intended settings. Register a new
    listener token. Guard the final receipt against the live request, old claim
    and new owner in tmux. Only this path writes `id:restarted`. A later ordinary
    startup, `/reload`, `/resume`, `/new` or `/fork` must not acknowledge it.

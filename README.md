@@ -827,9 +827,10 @@ are inactive in non-interactive/RPC mode. Reporting failures do not stop the age
 `workmux pi reload` requests `/reload`: it refreshes Pi resources without
 replacing the executable, including in unsaved and `pi --no-session` sessions.
 `workmux pi restart` starts a fresh Pi runtime on each pane's **current saved
-conversation**, for example after upgrading Pi. It preserves the OS PID and
-pane, but loses in-memory extension and UI state. Neither command falls back to
-the other.
+conversation**, or replaces a fresh persistent session that has not yet written
+conversation history, for example after upgrading Pi. It preserves the OS PID
+and pane, but loses in-memory extension and UI state. Neither command falls back
+to the other.
 
 > **Before restarting, inspect ALL target Pi panes on the selected server.**
 > Pi 1.10.0's public readiness API does not reliably expose active standalone
@@ -862,12 +863,19 @@ the exact saved session file, not the most recent conversation in the directory,
 and does not replay initial prompts or file inputs. Do not let another Pi or
 process write that same saved conversation during restart: external writes
 cannot be synchronized atomically and may be incorporated when Pi reopens it.
-Unsaved/new not-yet-written sessions and branches that an ordinary reopen cannot
-restore are skipped. Sessions continued in a directory different from their
-saved header are also refused, to avoid reapplying trust overrides or relative
-resources to another project. Cwd, launch restrictions, and environment are
-retained; project profiles are not run again. A hung Pi that cannot answer is
-not recoverable by this command.
+A fresh persistent session can restart before Pi creates its JSONL file, provided
+it contains only ordinary name/model/thinking setup entries. Restart creates a
+new empty session identity and planned filename, preserving its current name,
+model, thinking level and storage directory; it does not manufacture a saved
+conversation. This also supports fresh named teammates. `pi --no-session`,
+missing or unreadable saved files, custom or conversation state without a saved
+file, and branches that an ordinary reopen cannot restore are skipped. Fresh
+sessions launched with session selectors such as `--session` or `--session-id`
+are refused rather than risking a different saved conversation. Sessions continued in a
+directory different from their saved header are also refused, to avoid
+reapplying trust overrides or relative resources to another project. Cwd, launch
+restrictions, and environment are retained; project profiles are not run again.
+A hung Pi that cannot answer is not recoverable by this command.
 
 **There is no rollback after Pi shuts down.** A launcher can disappear or fail,
 or a replacement may not load the extension. Failed execution may return to the
@@ -880,7 +888,8 @@ launchers.
 By default, both commands print a `Session`, `Index`, `Pane ID`, `Result` table
 to stdout without a pager or attached client. Linked panes appear once with all
 locations. `Applied` for reload means Pi acknowledged `/reload`; for restart it
-means the replacement extension confirmed startup on the intended conversation.
+means the replacement extension confirmed startup on the intended saved
+conversation or verified fresh empty session with the intended settings.
 It does **not** promise a changed executable version, completed TUI rendering, or
 peer-message readiness. `No response` means unconfirmed, not necessarily failed;
 inspect the pane before trying again. Exit 0 means the batch ran, not that every

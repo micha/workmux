@@ -123,7 +123,9 @@ class CliHelpTests(unittest.TestCase):
     def test_pi_restart_leaf_explains_scope_receipt_and_activity_risks(self):
         help_text = self.help_text("pi", "restart")
         self.assert_mentions(help_text, "selected tmux server", "non-Workmux sessions", "saved conversation",
-                             "inherited PATH", "Skips unsaved sessions", "unsafe branches", "unsupported launches",
+                             "inherited PATH", "fresh persistent session", "new empty identity", "current settings",
+                             "--no-session", "missing or unreadable saved files", "unsafe unsaved state", "session selectors",
+                             "unsafe branches", "unsupported launches",
                              "No rollback", "directly launched pane", "WARNING", "!/!!", "/settings",
                              "Inspect ALL target Pi panes", "observable busy", "drafts", "extension prompts",
                              "Applied", "replacement Pi confirmed", "not TUI or peer-message readiness",

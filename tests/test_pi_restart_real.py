@@ -68,7 +68,8 @@ export default function(pi) {
     file:ctx.sessionManager.getSessionFile(),id:ctx.sessionManager.getSessionId(),leaf:ctx.sessionManager.getLeafId(),
     sessionDir:ctx.sessionManager.getSessionDir(),name:ctx.sessionManager.getSessionName(),
     userMessages:ctx.sessionManager.getEntries().filter(e=>e.type==="message"&&e.message.role==="user").length,
-    context:ctx.getContextUsage(),cwd:ctx.cwd,branch:ctx.sessionManager.getBranch().map(e=>e.id)
+    context:ctx.getContextUsage(),cwd:ctx.cwd,branch:ctx.sessionManager.getBranch().map(e=>e.id),
+    entries:ctx.sessionManager.getEntries(),model:ctx.model&&{provider:ctx.model.provider,id:ctx.model.id},thinking:pi.getThinkingLevel()
   })+"\\n");
   pi.registerFlag("restart-test-unknown",{type:"boolean",description:"Test an unsupported extension restriction"});
   pi.on("session_start",(event,ctx)=>log(event.reason,ctx));
@@ -80,6 +81,11 @@ export default function(pi) {
     await ctx.navigateTree(args,{summarize:false}); log("tree",ctx);
   }});
   pi.registerCommand("restart-test-switch",{handler:async(args,ctx)=>{await ctx.switchSession(args);}});
+  pi.registerCommand("restart-test-custom",{handler:async(_args,ctx)=>{pi.appendEntry("unsaved-state",{value:1});log("custom",ctx);}});
+  pi.registerCommand("restart-test-model",{handler:async(args,ctx)=>{
+    if(!await pi.setModel(ctx.modelRegistry.find("restart-offline",args)))throw Error("offline model unavailable");
+    pi.setThinkingLevel("high");log("model",ctx);
+  }});
 }
 ''')
         self.launcher(self.second / "pi", "original")
@@ -207,8 +213,131 @@ export default function(pi) {
                 (self.first / "pi").unlink()
         self.assertEqual((self.root / "launches").read_text().splitlines(), ["original", "fresh", "fresh"] * 2)
 
-    def test_unsaved_no_session_unknown_launch_and_draft_do_not_restart(self):
-        for name, args, expected in (("fresh", (), "Skipped: no saved session"), ("ephemeral", ("--no-session",), "Skipped: no saved session"),
+    def test_fresh_persistent_sessions_restart_without_creating_history(self):
+        storage = self.root / "fresh storage ' $ ;"
+        restrictions = ("--tools", "read", "--no-skills", "--tui-mode", "regular",
+                        "--append-system-prompt", "literal $ ; $(not-a-command) '")
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                name = "direct-fresh" if direct else "shell-fresh"
+                pane = self.start(name, direct=direct, args=(*restrictions, "--session-dir", str(storage), "--name", "old name"))
+                startup_pid = self.latest(pane)["pid"]
+                self.command(pane, "/name current fresh name")
+                before = eventually(lambda: row if (row := self.latest(pane, "name")) and row["pid"] == startup_pid and row["name"] == "current fresh name" else None, "fresh session rename")
+                self.assertFalse(Path(before["file"]).exists())
+                geometry = self.tmux.run("display-message", "-p", "-t", pane, "#{pane_id}:#{pane_pid}:#{window_layout}:#{pane_active}")
+                initial = len([row for row in self.events() if row["pane"] == pane and row["event"] == "startup"])
+                self.launcher(self.first / "pi", "fresh-persistent")
+                launches = len((self.root / "launches").read_text().splitlines())
+                previous = before
+                for iteration in range(2):
+                    self.assertEqual(request_panes(self.tmux, "restart"), [(name, "0.0", pane, "Applied")])
+                    after = eventually(lambda: self.latest(pane) if len([row for row in self.events() if row["pane"] == pane and row["event"] == "startup"]) == initial + iteration + 1 else None, "fresh replacement startup")
+                    for field in ("pid", "pane", "cwd", "sessionDir", "name", "model", "thinking", "userMessages"):
+                        self.assertEqual(before[field], after[field], field)
+                    self.assertNotEqual(previous["id"], after["id"])
+                    self.assertNotEqual(previous["file"], after["file"])
+                    self.assertFalse(Path(previous["file"]).exists())
+                    self.assertFalse(Path(after["file"]).exists())
+                    self.assertEqual(after["userMessages"], 0)
+                    self.assertTrue(all(entry["type"] in ("model_change", "thinking_level_change", "session_info") for entry in after["entries"]))
+                    args = after["argv"][2:]
+                    self.assertEqual(args.count("--name"), 1)
+                    self.assertEqual(args[args.index("--name") + 1], "current fresh name")
+                    self.assertEqual(args[args.index("--session-dir") + 1], str(storage))
+                    for selector in ("--session", "--session-id", "--resume", "--continue", "--fork", "--no-session"):
+                        self.assertNotIn(selector, args)
+                    for flag in ("--tools", "--tui-mode", "--append-system-prompt"):
+                        index = restrictions.index(flag)
+                        self.assertEqual(args[args.index(flag) + 1], restrictions[index + 1])
+                    self.assertIn("--no-skills", args)
+                    self.assertEqual(len((self.root / "launches").read_text().splitlines()), launches + iteration + 1)
+                    self.assertEqual(self.tmux.run("display-message", "-p", "-t", pane, "#{pane_id}:#{pane_pid}:#{window_layout}:#{pane_active}"), geometry)
+                    previous = after
+                self.assertEqual(request_panes(self.tmux), [(name, "0.0", pane, "Applied")])
+                eventually(lambda: "Reloaded keybindings" in self.tmux.run("capture-pane", "-p", "-t", pane), "fresh reload drawing")
+                self.assertFalse(list(storage.glob("*.jsonl")), "restart or reload fabricated a saved conversation")
+                self.tmux.run("send-keys", "-t", pane, "C-d")
+                if direct:
+                    eventually(lambda: subprocess.run(["tmux", "-S", self.socket, "has-session"], capture_output=True).returncode != 0, "fresh direct exit")
+                else:
+                    eventually(lambda: "RETURNED_TO_SHELL" in self.tmux.run("capture-pane", "-p", "-t", pane), "fresh shell return")
+                    self.tmux.run("kill-session", "-t", name)
+                (self.first / "pi").unlink()
+
+    def test_fresh_restart_preserves_current_offline_model_and_thinking(self):
+        (self.agent / "extensions" / "offline-model.ts").write_text('''
+export default function(pi) {
+  pi.registerProvider("restart-offline",{
+    baseUrl:"http://127.0.0.1:1",apiKey:"offline-test-fixture",api:"openai-completions",
+    models:["first","current"].map(id=>({id,name:id,reasoning:true,input:["text"],
+      cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:100000,maxTokens:1000}))
+  });
+}
+''')
+        pane = self.start(args=("--provider", "restart-offline", "--model", "first", "--thinking", "low"))
+        original = self.latest(pane)
+        self.assertEqual(original["model"], {"provider": "restart-offline", "id": "first"})
+        self.command(pane, "/restart-test-model current")
+        current = eventually(lambda: self.latest(pane, "model"), "current offline model")
+        self.assertEqual(current["model"], {"provider": "restart-offline", "id": "current"})
+        self.assertEqual(current["thinking"], "high")
+        self.assertFalse(Path(current["file"]).exists())
+        baseline = len(self.events())
+        self.assertEqual(request_panes(self.tmux, "restart"), [("real", "0.0", pane, "Applied")])
+        after = eventually(lambda: next((row for row in self.events()[baseline:] if row["event"] == "startup"), None), "selected-model fresh startup")
+        self.assertEqual(after["model"], current["model"])
+        self.assertEqual(after["thinking"], current["thinking"])
+        self.assertEqual(after["pid"], current["pid"])
+        self.assertNotEqual(after["id"], current["id"])
+        self.assertEqual(after["userMessages"], 0)
+        self.assertFalse(Path(after["file"]).exists())
+        for flag, expected in (("--provider", "restart-offline"), ("--model", "current"), ("--thinking", "high")):
+            self.assertEqual(after["argv"].count(flag), 1)
+            self.assertEqual(after["argv"][after["argv"].index(flag) + 1], expected)
+
+    def test_fresh_drafts_custom_state_and_deleted_saved_sessions_do_not_restart(self):
+        pane = self.start("fresh-draft")
+        self.tmux.run("send-keys", "-l", "-t", pane, "unsent fresh draft")
+        eventually(lambda: "unsent fresh draft" in self.tmux.run("capture-pane", "-p", "-t", pane))
+        self.assertEqual(request_panes(self.tmux, "restart"), [("fresh-draft", "0.0", pane, "Skipped: draft")])
+        self.tmux.run("kill-session", "-t", "fresh-draft")
+        pane = self.start("fresh-custom")
+        self.command(pane, "/restart-test-custom")
+        custom = eventually(lambda: self.latest(pane, "custom"), "unsaved custom entry")
+        self.assertFalse(Path(custom["file"]).exists())
+        baseline = len(self.events())
+        self.assertEqual(request_panes(self.tmux, "restart"), [("fresh-custom", "0.0", pane, "Skipped: no saved session")])
+        self.assertFalse(any(row["pane"] == pane and row["event"] == "shutdown:quit" for row in self.events()[baseline:]))
+        self.tmux.run("kill-session", "-t", "fresh-custom")
+        for state in ("missing", "header-only", "unreadable"):
+            with self.subTest(state=state):
+                file = self.fixture("saved.jsonl")
+                if state == "header-only":
+                    file.write_text(file.read_text().splitlines()[0] + "\n")
+                pane = self.start("saved", file=file)
+                self.assertTrue(file.is_file())
+                original_bytes = file.read_bytes()
+                if state == "unreadable":
+                    file.chmod(0)
+                else:
+                    file.unlink()
+                baseline = len(self.events())
+                try:
+                    self.assertEqual(request_panes(self.tmux, "restart"), [("saved", "0.0", pane, "Skipped: no saved session")])
+                    self.assertEqual(file.exists(), state == "unreadable", "restart must not recreate missing history")
+                    self.assertFalse(any(row["pane"] == pane and row["event"] == "shutdown:quit" for row in self.events()[baseline:]))
+                finally:
+                    if file.exists():
+                        file.chmod(0o600)
+                if state == "unreadable":
+                    self.assertEqual(file.read_bytes(), original_bytes)
+                self.tmux.run("kill-session", "-t", "saved")
+
+    def test_no_session_unknown_launch_and_draft_do_not_restart(self):
+        for name, args, expected in (("ephemeral", ("--no-session",), "Skipped: no saved session"),
+                                     ("explicit-missing", ("--session", str(self.root / "never existed.jsonl")), "Skipped: unsupported launch"),
+                                     ("session-id", ("--session-id", "fresh-selector"), "Skipped: unsupported launch"),
                                      ("unknown", ("--restart-test-unknown",), "Skipped: unsupported launch"),
                                      ("moved", ("--approve",), "Skipped: unsupported launch")):
             with self.subTest(name=name):
@@ -245,18 +374,54 @@ export default function(pi) {
         self.assertEqual(self.latest(other)["id"], original["id"])
         self.assertNotEqual(self.latest(pane)["id"], self.latest(other)["id"])
 
-    def test_failed_fresh_launcher_never_reports_applied(self):
-        pane = self.start(file=self.fixture())
-        self.launcher(self.first / "pi", "broken", failing=True)
-        result = request_panes(self.tmux, "restart", timeout=3)
-        self.assertEqual(result, [("real", "0.0", pane, "No response")])
-        eventually(lambda: "RETURNED_TO_SHELL" in self.tmux.run("capture-pane", "-p", "-t", pane), "failed launcher shell return")
-        self.assertEqual((self.root / "launches").read_text().splitlines(), ["original", "broken"])
+    def test_mixed_saved_fresh_and_ephemeral_batch_preserves_each_mode(self):
+        saved = self.start("mixed-saved", file=self.fixture())
+        fresh = self.start("mixed-fresh", args=("--name", "Mixed fresh"))
+        ephemeral = self.start("mixed-ephemeral", args=("--no-session",))
+        before = {pane: self.latest(pane) for pane in (saved, fresh, ephemeral)}
+        baseline = len(self.events())
+        rows = request_panes(self.tmux, "restart")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({row[2]: row[3] for row in rows},
+                         {saved: "Applied", fresh: "Applied", ephemeral: "Skipped: no saved session"})
+        for pane in (saved, fresh):
+            after = eventually(lambda pane=pane: next((row for row in reversed(self.events()[baseline:]) if row["pane"] == pane and row["event"] == "startup"), None), "mixed replacement")
+            self.assertEqual(after["pid"], before[pane]["pid"])
+            self.assertEqual(after["userMessages"], before[pane]["userMessages"])
+            self.assertEqual(after["id"] == before[pane]["id"], pane == saved)
+            self.assertEqual(Path(after["file"]).exists(), pane == saved)
+        self.assertFalse(any(row["pane"] == ephemeral and row["event"] == "shutdown:quit" for row in self.events()[baseline:]))
 
-    def start_team(self, profile=False):
-        for role in ("lead", "teammate 1", "teammate 2"):
-            self.fixture(role + ".jsonl")
-        self.launcher(self.second / "pi", "team", team=True)
+    def test_failed_fresh_launcher_never_reports_applied(self):
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                name = "fresh-failed" if fresh else "saved-failed"
+                pane = self.start(name, file=None if fresh else self.fixture())
+                self.launcher(self.first / "pi", "broken", failing=True)
+                result = request_panes(self.tmux, "restart", timeout=3)
+                self.assertEqual(result, [(name, "0.0", pane, "No response")])
+                eventually(lambda: "RETURNED_TO_SHELL" in self.tmux.run("capture-pane", "-p", "-t", pane), "failed launcher shell return")
+                (self.first / "pi").unlink()
+        self.assertEqual((self.root / "launches").read_text().splitlines(), ["original", "broken"] * 2)
+
+    def close_team_session(self, session):
+        server_pid = int(self.tmux.run("display-message", "-p", "-t", session, "#{pid}"))
+        self.tmux.run("kill-session", "-t", session)
+        # tmux keeps its socket inode after exit. Wait for the known private
+        # server process instead of racing its shutdown with the next startup.
+        def exited():
+            try:
+                os.kill(server_pid, 0)
+                return False
+            except ProcessLookupError:
+                return True
+        eventually(exited, "private team server exit")
+
+    def start_team(self, profile=False, *, fresh=False):
+        if not fresh:
+            for role in ("lead", "teammate 1", "teammate 2"):
+                self.fixture(role + ".jsonl")
+        self.launcher(self.second / "pi", "team", team=not fresh)
         if profile:
             (self.root / ".workmux").mkdir(exist_ok=True)
             (self.root / ".workmux/config.toml").write_text(
@@ -313,7 +478,53 @@ export default function(pi) {
                     if profile:
                         self.assertIsNone(json.loads(team_status(self.tmux, window=handle.window_id, as_json=True)))
                     (self.first / "pi").unlink()
-                    self.tmux.run("kill-session", "-t", session)
+                    self.close_team_session(session)
+        finally:
+            os.chdir(old_cwd)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and hasattr(os, "pidfd_open"), "team replacement needs Linux pidfd")
+    def test_fresh_plain_and_profile_teammates_restart_and_remain_resettable(self):
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            for profile in (False, True):
+                with self.subTest(profile=profile):
+                    session, handle, pair = self.start_team(profile, fresh=True)
+                    metadata = self.tmux.run("show-options", "-wqv", "-t", handle.window_id, "@workmux-team")
+                    panes = json.loads(metadata)["panes"]
+                    before = {}
+                    for pane in panes:
+                        pid = int(self.tmux.run("show-options", "-pqv", "-t", pane, "@workmux_team_registration").split(":")[1])
+                        before[pane] = eventually(lambda pane=pane, pid=pid: row if (row := self.latest(pane)) and row["pid"] == pid else None, "fresh teammate startup")
+                    base_name = "Initial workers" if profile else "Restart test"
+                    expected_names = ["Restart test", base_name + "-teammate1", base_name + "-teammate2"]
+                    self.assertEqual([before[pane]["name"] for pane in panes], expected_names)
+                    self.assertTrue(all(not Path(row["file"]).exists() for row in before.values()))
+                    profile_runs = (self.root / "profile-runs").read_text() if profile else None
+                    rows = request_panes(self.tmux, "restart")
+                    self.assertEqual(len(rows), 3)
+                    self.assertTrue(all(row[3] == "Applied" for row in rows), rows)
+                    self.assertEqual(json.loads(team_status(self.tmux, handle.lead_pane_id, as_json=True)), pair)
+                    self.assertEqual(self.tmux.run("show-options", "-wqv", "-t", handle.window_id, "@workmux-team"), metadata)
+                    for pane, original in before.items():
+                        after = eventually(lambda pane=pane, original=original: self.latest(pane) if self.latest(pane)["id"] != original["id"] else None, "fresh teammate replacement")
+                        for field in ("pid", "pane", "cwd", "sessionDir", "name", "userMessages"):
+                            self.assertEqual(after[field], original[field], (pane, field))
+                        self.assertFalse(Path(after["file"]).exists())
+                        self.assertEqual(after["userMessages"], 0)
+                    if profile:
+                        self.assertEqual((self.root / "profile-runs").read_text(), profile_runs, "fresh restart reran project profile")
+                    replacement = json.loads(reset_team(self.tmux, handle.lead_pane_id, None, "Fresh replacement", pi_args=("--offline",)))
+                    self.assertNotEqual(replacement, pair)
+                    rows = request_panes(self.tmux, "restart")
+                    self.assertTrue(all(row[3] == "Applied" for row in rows), rows)
+                    self.assertEqual(json.loads(team_status(self.tmux, handle.lead_pane_id, as_json=True)), replacement)
+                    for pane, expected_name in zip(panes, ["Restart test", "Fresh replacement-teammate1", "Fresh replacement-teammate2"]):
+                        pid = int(self.tmux.run("show-options", "-pqv", "-t", pane, "@workmux_team_registration").split(":")[1])
+                        after = eventually(lambda pane=pane, pid=pid: row if (row := self.latest(pane)) and row["pid"] == pid and row["name"] == expected_name else None, "reset fresh teammate name")
+                        self.assertEqual(after["name"], expected_name)
+                        self.assertFalse(Path(after["file"]).exists())
+                    self.close_team_session(session)
         finally:
             os.chdir(old_cwd)
 
@@ -346,6 +557,6 @@ export default function(pi) {
                         self.assertEqual(json.loads(team_status(self.tmux, handle.lead_pane_id, as_json=True)), replacement)
                         for pid in old_pids:
                             self.assertFalse(any(e["event"] == "startup" and e["pid"] == pid for e in self.events()[baseline:]), "terminated worker resurrected")
-                    self.tmux.run("kill-session", "-t", session)
+                    self.close_team_session(session)
         finally:
             os.chdir(old_cwd)

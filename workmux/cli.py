@@ -331,13 +331,15 @@ def parser() -> argparse.ArgumentParser:
         ("reload", "Request /reload in ready Pi panes on the selected tmux server",
          "Request /reload without replacing the Pi executable; unsaved sessions are supported.",
          "Pi acknowledged reload"),
-        ("restart", "Restart Pi panes on their current saved conversations",
-         "Restart Pi with a fresh executable lookup on each target's inherited PATH, resuming its exact saved "
-         "conversation. Skips unsaved sessions, unsafe branches, and unsupported launches. No rollback after "
+        ("restart", "Restart Pi panes on saved conversations or fresh persistent sessions",
+         "Restart Pi with a fresh executable lookup on each target's inherited PATH, resuming its exact saved conversation "
+         "or replacing a fresh persistent session with only name/model/thinking setup state. Fresh sessions get a new "
+         "empty identity while retaining their current settings. Skips --no-session, missing or unreadable saved files, unsafe "
+         "unsaved state, unsafe branches, and unsupported launches. Fresh launches with session selectors are refused. No rollback after "
          "shutdown: a launch failure can return to the shell or close a directly launched pane. "
          "WARNING: active !/!! shell jobs and built-in dialogs such as /settings cannot be detected reliably "
          "and may be interrupted. Inspect ALL target Pi panes before restarting.",
-         "the replacement Pi confirmed the intended conversation, not TUI or peer-message readiness"),
+         "the replacement Pi confirmed the intended saved conversation or verified fresh empty session, not TUI or peer-message readiness"),
     ):
         operation = pi_actions.add_parser(
             action, help=summary,

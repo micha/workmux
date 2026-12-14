@@ -5,7 +5,7 @@
  * Reload with /reload. Run /workmux-notify-test and switch away from your terminal.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, statSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -165,7 +165,7 @@ function parseRequest(value: string): ReloadRequest | undefined {
 
 // This is a deliberately closed copy of Pi's documented program-resume policy,
 // not its private parser. Never discard an unknown restriction or replay input.
-export function restartArguments(argv: readonly string[]): string[] | undefined {
+export function restartArguments(argv: readonly string[], fresh = false): string[] | undefined {
   if (argv.length < 2 || !isAbsolute(argv[0]) || !/^(node|nodejs)(\.exe)?$/.test(basename(argv[0])) ||
       !isAbsolute(argv[1]) || basename(argv[1]) !== "cli.js") return;
   // Pi preprocesses --agent-dir separately, even where its parser would see an
@@ -192,10 +192,11 @@ export function restartArguments(argv: readonly string[]): string[] | undefined 
     if (values.has(arg) || discardValues.has(arg)) {
       const value = source[++i];
       if (value === undefined || value.includes("\0")) return;
+      if (fresh && ["--session", "--session-id", "--fork"].includes(arg)) return;
       if (arg === "--mode" && value !== "text" || arg === "--tui-mode" && !["fullscreen", "regular"].includes(value)) return;
       if (values.has(arg)) args.push(arg, value);
     } else if (flags.has(arg)) args.push(arg);
-    else if (discardFlags.has(arg)) continue;
+    else if (discardFlags.has(arg)) { if (fresh) return; }
     else if (arg.startsWith("-") || arg.includes("\0")) return;
     // Positional prompts and @files are one-shot inputs, never resume settings.
   }
@@ -229,15 +230,91 @@ function sessionIdentity(ctx: ExtensionContext): SessionIdentity | undefined {
   return { file: resolve(file), id, leaf, cwd: resolve(ctx.cwd) };
 }
 
-type RestartPlan = { executable: string; args: string[]; identity: SessionIdentity; env: NodeJS.ProcessEnv; cwd: string };
+// lstat distinguishes a genuinely absent planned file from a dangling symlink,
+// permission failure or other unsafe path. Never create a file to qualify.
+function missingSessionFile(file: string): boolean {
+  try { lstatSync(file); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+}
+
+type FreshOrigin = Pick<SessionIdentity, "file" | "id" | "cwd">;
+// Our own process-local provenance survives extension /reload, not execve. Keep
+// one current identity only; never inspect or mutate Pi's private manager state.
+const persistenceKey = Symbol.for("workmux.pi.restart.persistence");
+type PersistenceObservation = { version: 1; identity: string; observedSaved: boolean };
+function observePersistence(identity: SessionIdentity, ambiguous = false): boolean {
+  const shared = globalThis as unknown as Record<symbol, unknown>;
+  const previous = shared[persistenceKey] as PersistenceObservation | undefined;
+  // Unknown registry state must not relax eligibility after an extension update.
+  if (previous !== undefined && (!previous || typeof previous !== "object" || previous.version !== 1 ||
+      typeof previous.identity !== "string" || typeof previous.observedSaved !== "boolean")) return false;
+  const key = JSON.stringify([identity.file, identity.id, identity.cwd]);
+  const absent = missingSessionFile(identity.file);
+  const observedSaved = ambiguous || !absent || (previous?.identity === key && previous.observedSaved);
+  shared[persistenceKey] = { version: 1, identity: key, observedSaved };
+  return absent && !observedSaved;
+}
+
+type FreshSettings = { cwd: string; directory: string; name: string | null;
+  model: { provider: string; id: string } | null; thinking: string };
+const thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const freshDigest = (settings: FreshSettings) => createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+const sessionIdDigest = (id: string) => createHash("sha256").update(id).digest("hex");
+function freshSettings(pi: ExtensionAPI, ctx: ExtensionContext, identity: SessionIdentity): FreshSettings | undefined {
+  const header = ctx.sessionManager.getHeader();
+  const directory = ctx.sessionManager.getSessionDir();
+  const name = ctx.sessionManager.getSessionName();
+  const thinking = pi.getThinkingLevel();
+  if (header?.id !== identity.id || header.parentSession !== undefined ||
+      typeof header.cwd !== "string" || !isAbsolute(header.cwd) || resolve(header.cwd) !== identity.cwd ||
+      typeof directory !== "string" || !isAbsolute(directory) ||
+      name !== undefined && (typeof name !== "string" || !name || name.includes("\0")) ||
+      !thinkingLevels.includes(thinking)) return;
+  let parent: string | null = null;
+  const ids = new Set<string>();
+  // Only these replaceable setup values can safely be reconstructed. Even a
+  // system/custom message, bookmark, usage record or abandoned branch is state.
+  for (const entry of ctx.sessionManager.getEntries()) {
+    const fields = entry.type === "model_change" ? ["provider", "modelId"]
+      : entry.type === "thinking_level_change" ? ["thinkingLevel"]
+      : entry.type === "session_info" ? ["name"] : undefined;
+    if (!fields || !entry.id || ids.has(entry.id) || entry.parentId !== parent ||
+        Object.keys(entry).some((key) => !["type", "id", "parentId", "timestamp", ...fields].includes(key))) return;
+    if (entry.type === "model_change" && (!entry.provider || !entry.modelId ||
+        typeof entry.provider !== "string" || typeof entry.modelId !== "string") ||
+        entry.type === "thinking_level_change" && !thinkingLevels.includes(entry.thinkingLevel) ||
+        entry.type === "session_info" && entry.name !== undefined && typeof entry.name !== "string") return;
+    ids.add(entry.id);
+    parent = entry.id;
+  }
+  if (parent !== identity.leaf) return;
+  const model = ctx.model;
+  if (!model || typeof model.provider !== "string" || !model.provider || model.provider.includes("\0") ||
+      typeof model.id !== "string" || !model.id || model.id.includes("\0")) return;
+  // Pi's offline no-model sentinel is not a selectable CLI provider/model.
+  const selected = model.provider === "unknown" && model.id === "unknown" ? null : { provider: model.provider, id: model.id };
+  return { cwd: identity.cwd, directory: resolve(directory), name: name ?? null, model: selected, thinking };
+}
+
+type RestartPlan = { executable: string; args: string[]; identity: SessionIdentity; env: NodeJS.ProcessEnv;
+  cwd: string; mode: "saved" | "fresh"; digest: string };
 type RestartFailure = "session" | "branch" | "launch" | "executable" | "preflight";
-function prepareRestart(ctx: ExtensionContext): RestartPlan | RestartFailure {
+function prepareRestart(pi: ExtensionAPI, ctx: ExtensionContext, origin?: FreshOrigin): RestartPlan | RestartFailure {
   const identity = sessionIdentity(ctx);
   if (!identity) return "session";
+  const fresh = observePersistence(identity);
+  let mode: RestartPlan["mode"] = "saved";
+  let settings: FreshSettings | undefined;
   try {
     if (!statSync(identity.file).isFile()) return "session";
     accessSync(identity.file, constants.R_OK);
-  } catch { return "session"; }
+  } catch {
+    if (!fresh || !origin || origin.file !== identity.file || origin.id !== identity.id || origin.cwd !== identity.cwd ||
+        !missingSessionFile(identity.file)) return "session";
+    settings = freshSettings(pi, ctx, identity);
+    if (!settings) return "session";
+    mode = "fresh";
+  }
   const entries = ctx.sessionManager.getEntries();
   if ((entries.at(-1)?.id ?? null) !== identity.leaf) return "branch";
   // Pi keeps the process cwd while /resume can select another project. Relative
@@ -251,32 +328,42 @@ function prepareRestart(ctx: ExtensionContext): RestartPlan | RestartFailure {
   // imports could broaden access or bypass a wrapper; a fresh Pi lookup cannot
   // safely reconstruct these. NODE_OPTIONS remains in the inherited environment.
   if (process.execArgv.length !== 0) return "launch";
-  const args = restartArguments(process.argv);
+  const args = restartArguments(process.argv, mode === "fresh");
   const sessionDir = ctx.sessionManager.getSessionDir();
   if (!args || typeof sessionDir !== "string" || !isAbsolute(sessionDir)) return "launch";
   const executable = restartExecutable(process.env.PATH);
   if (!executable) return "executable";
-  return { executable, args: [executable, ...args, "--session-dir", sessionDir, "--session", identity.file],
-    identity, env: { ...process.env }, cwd: process.cwd() };
+  const selection = settings
+    ? [...(settings.name === null ? [] : ["--name", settings.name]),
+      ...(settings.model ? ["--provider", settings.model.provider, "--model", settings.model.id] : []),
+      "--thinking", settings.thinking]
+    : ["--session", identity.file];
+  return { executable, args: [executable, ...args, "--session-dir", sessionDir, ...selection],
+    identity, env: { ...process.env }, cwd: process.cwd(), mode,
+    digest: settings ? freshDigest(settings) : identityDigest(identity) };
 }
 
-type RestartReceipt = { request: ReloadRequest; pane: string; pid: number; digest: string };
+type RestartReceipt = { request: ReloadRequest; pane: string; pid: number; mode: RestartPlan["mode"];
+  source: string; digest: string };
 function consumeRestartReceipt(): RestartReceipt | undefined {
   const value = process.env[restartEnvironment];
   delete process.env[restartEnvironment];
   if (!value || value.length > 1024 || /[^0-9a-f:%]/.test(value)) return;
   try {
     const fields = value.split(":");
-    if (fields.length !== 7 || fields[0] !== "1" || !/^%[0-9]+$/.test(fields[1]) ||
-        !/^[1-9][0-9]{0,15}$/.test(fields[2]) || !/^[0-9a-f]{64}$/.test(fields[6])) return;
+    if (fields.length !== 9 || fields[0] !== "2" || !/^%[0-9]+$/.test(fields[1]) ||
+        !/^[1-9][0-9]{0,15}$/.test(fields[2]) || !["0", "1"].includes(fields[6]) ||
+        !/^[0-9a-f]{64}$/.test(fields[7]) || !/^[0-9a-f]{64}$/.test(fields[8])) return;
     const pid = Number(fields[2]);
     const request = parseRequest(`${fields[3]}:${fields[4]}:${fields[5]}:restart`);
-    if (request && Number.isSafeInteger(pid)) return { request, pane: fields[1], pid, digest: fields[6] };
+    if (request && Number.isSafeInteger(pid)) return { request, pane: fields[1], pid,
+      mode: fields[6] === "1" ? "fresh" : "saved", source: fields[7], digest: fields[8] };
   } catch { /* Malformed one-use environment is discarded even outside the TUI. */ }
 }
 
 function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
   let listener: ReloadListener | undefined;
+  let freshOrigin: FreshOrigin | undefined;
   let receipt = consumeRestartReceipt();
   let handoff: { cleanup: boolean; ready: boolean; cancel: () => void; beginCleanup: () => void } | undefined;
   const restartSupported = () => typeof process.execve === "function" && process.platform !== "win32";
@@ -285,7 +372,7 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
   function armRestart(target: ReloadListener, request: ReloadRequest, plan: RestartPlan,
                       ctx: ExtensionContext): void {
     cancelRestart();
-    const marker = `1:${target.pane}:${process.pid}:${request.token}:${request.id}:${request.expires}:${identityDigest(plan.identity)}`;
+    const marker = `2:${target.pane}:${process.pid}:${request.token}:${request.id}:${request.expires}:${plan.mode === "fresh" ? "1" : "0"}:${sessionIdDigest(plan.identity.id)}:${plan.digest}`;
     const environment = { ...plan.env, [restartEnvironment]: marker };
     const executable = plan.executable;
     const args = [...plan.args];
@@ -392,7 +479,7 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
         if (request.action === "restart") {
           if (!restartSupported()) { await writeResult(target, request, "launch"); return; }
           try {
-            const prepared = prepareRestart(ctx);
+            const prepared = prepareRestart(pi, ctx, freshOrigin);
             if (typeof prepared === "string") { await writeResult(target, request, prepared); return; }
             plan = prepared;
           } catch { await writeResult(target, request, "preflight"); return; }
@@ -402,8 +489,15 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
           if (target.abort.signal.aborted || listener !== target || request.expires <= Date.now()) return "cancelled";
           const refused = blocked(ctx);
           if (refused) return refused;
-          if (plan && (process.cwd() !== plan.cwd || resolve(ctx.cwd) !== plan.cwd ||
-              identityDigest(sessionIdentity(ctx) ?? { file: "", id: "", leaf: null, cwd: "" }) !== identityDigest(plan.identity))) return "preflight";
+          if (plan) {
+            try {
+              const current = prepareRestart(pi, ctx, freshOrigin);
+              if (typeof current === "string" || current.mode !== plan.mode || current.digest !== plan.digest ||
+                  identityDigest(current.identity) !== identityDigest(plan.identity) ||
+                  current.executable !== plan.executable || JSON.stringify(current.args) !== JSON.stringify(plan.args) ||
+                  current.cwd !== plan.cwd) return "preflight";
+            } catch { return "preflight"; }
+          }
         };
         let changed = recheck();
         if (changed) { if (changed !== "cancelled") await writeResult(target, request, changed, claim); return; }
@@ -469,6 +563,16 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
     if (listener) return;
     const paneTarget = interactiveTmuxTarget(ctx);
     if (!paneTarget || !hasReloadCommand()) return;
+    // Record absence for this generation before any async registration. A file
+    // observed on session_start must never become fresh if deleted. An absent
+    // resume/fork source is ambiguous, not evidence of intentional new creation.
+    freshOrigin = undefined;
+    try {
+      const initial = sessionIdentity(ctx);
+      if (initial && observePersistence(initial, !["startup", "new", "reload"].includes(reason))) {
+        freshOrigin = { file: initial.file, id: initial.id, cwd: initial.cwd };
+      }
+    } catch { /* Unknown session state must not disable the reload transport. */ }
     const { pane } = paneTarget;
     const target: ReloadListener = { ...paneTarget, token: randomBytes(16).toString("hex"), abort: new AbortController() };
     listener = target;
@@ -488,9 +592,16 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
       if (reason === "startup" && startupReceipt && startupReceipt.pane === pane && startupReceipt.pid === process.pid &&
           startupReceipt.request.expires > Date.now() && !target.abort.signal.aborted) {
         const identity = sessionIdentity(ctx);
-        const branch = ctx.sessionManager.getBranch();
-        const matches = identity && (identityDigest(identity) === startupReceipt.digest || branch.some((entry) =>
-          identityDigest({ ...identity, leaf: entry.id }) === startupReceipt.digest));
+        let matches = false;
+        if (identity && startupReceipt.mode === "saved") {
+          const branch = ctx.sessionManager.getBranch();
+          matches = identityDigest(identity) === startupReceipt.digest || branch.some((entry) =>
+            identityDigest({ ...identity, leaf: entry.id }) === startupReceipt.digest);
+        } else if (identity && freshOrigin && missingSessionFile(identity.file) &&
+            sessionIdDigest(identity.id) !== startupReceipt.source && restartArguments(process.argv, true)) {
+          const settings = freshSettings(pi, ctx, identity);
+          matches = !!settings && identity.cwd === process.cwd() && freshDigest(settings) === startupReceipt.digest;
+        }
         const request = startupReceipt.request;
         await writeResult(target, request, matches ? "restarted" : "mismatch", `${request.id}:restarting:${process.pid}`);
       }

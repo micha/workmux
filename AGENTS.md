@@ -144,8 +144,13 @@
 - Pi reload/restart are separate fixed, opt-in operations sharing one mailbox.
   Recheck observable readiness in Pi, discard expired requests, and preserve
   operation-specific acknowledgments: reload requires its replacement extension
-  runtime; restart requires fresh process-image startup on the intended saved
-  conversation with matching pane/PID/request and session/branch identity.
+  runtime; restart requires fresh process-image startup with matching
+  pane/PID/request. Saved conversations require the intended session/branch
+  identity; a fresh persistent session requires verified setup-only empty state,
+  a new session identity, and the intended cwd/storage/name/model/thinking settings.
+  Never treat a missing/unreadable saved file or unsaved conversation/custom state
+  as fresh. Preserve observed persistence across extension reload; never create
+  session files to make a launch eligible. Ephemeral sessions remain unsupported.
   Never kill processes, respawn panes, inject terminal input, or fall back between
   operations. Resolve executable/argv/environment/session details inside Pi,
   preserve restrictions, and refuse unsafe/unknown launches before shutdown.
