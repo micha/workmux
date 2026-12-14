@@ -822,33 +822,88 @@ A question in final reply text still counts as finished: the extension does not
 interpret prose, and finished does not imply success. Reporting and notifications
 are inactive in non-interactive/RPC mode. Reporting failures do not stop the agent.
 
-### Reload Pi panes from tmux
+### Reload or restart Pi panes from tmux
 
-`workmux pi reload` requests `/reload` in interactive Pi panes on the current
-tmux server, including sessions without a workmux sidebar. Pi needs `tmux` on
-its `PATH`. By default the command prints results to standard output and does
-not need a pager or an attached tmux client. For a scrollable popup, add this
-optional binding to `~/.tmux.conf`. Both `workmux` and `less` (with `--mouse`
-support) must be on tmux's `PATH`.
+`workmux pi reload` requests `/reload`: it refreshes Pi resources without
+replacing the executable, including in unsaved and `pi --no-session` sessions.
+`workmux pi restart` starts a fresh Pi runtime on each pane's **current saved
+conversation**, for example after upgrading Pi. It preserves the OS PID and
+pane, but loses in-memory extension and UI state. Neither command falls back to
+the other.
+
+> **Before restarting, inspect ALL target Pi panes on the selected server.**
+> Pi 1.10.0's public readiness API does not reliably expose active standalone
+> `!`/`!!` shell jobs or built-in dialogs such as `/settings`. Restart can kill
+> those jobs or dismiss those dialogs even when Pi reports idle. Existing reload
+> also does not protect those dialogs. There is no pane selector or force flag.
+> Observable active runs, queued messages, drafts (including whitespace), and
+> blocking extension prompts are still skipped; these checks are not a guarantee
+> that every target is inactive.
+
+Both commands target foreground `pi` panes on the current tmux server, including
+sessions **without a Workmux sidebar**. Use `--socket` or `--server` before `pi`
+to select another server. Pi needs `tmux` on its `PATH`. Install or update the
+integration with `workmux pi install`, then run `/reload` manually in each
+already-open Pi to load the new handler. `No restart handler` or `No reload
+handler` means that operation was not advertised by the running extension.
+
+```sh
+workmux pi reload
+workmux pi restart
+workmux --socket /path/to/tmux.sock pi restart
+```
+
+Restart resolves `pi` afresh on **each target process's inherited `PATH`**, not
+the invoking shell's PATH, aliases, or newly sourced shell settings. Ambiguous
+resolution through empty or relative PATH entries, missing executables,
+unsupported launch arguments (including direct Node runtime flags), and explicit
+command-line credentials are refused rather than guessed. It resumes
+the exact saved session file, not the most recent conversation in the directory,
+and does not replay initial prompts or file inputs. Do not let another Pi or
+process write that same saved conversation during restart: external writes
+cannot be synchronized atomically and may be incorporated when Pi reopens it.
+Unsaved/new not-yet-written sessions and branches that an ordinary reopen cannot
+restore are skipped. Sessions continued in a directory different from their
+saved header are also refused, to avoid reapplying trust overrides or relative
+resources to another project. Cwd, launch restrictions, and environment are
+retained; project profiles are not run again. A hung Pi that cannot answer is
+not recoverable by this command.
+
+**There is no rollback after Pi shuts down.** A launcher can disappear or fail,
+or a replacement may not load the extension. Failed execution may return to the
+parent shell or close a directly launched pane. An executable wrapper that forks
+rather than execs Pi is outside the PID-preservation guarantee. This mechanism
+uses Node's experimental `process.execve`; it has been tested with Linux,
+tmux 3.8, Pi 1.10.0, and Pi's Node 22.23.2 runtime, not arbitrary Pi builds or
+launchers.
+
+By default, both commands print a `Session`, `Index`, `Pane ID`, `Result` table
+to stdout without a pager or attached client. Linked panes appear once with all
+locations. `Applied` for reload means Pi acknowledged `/reload`; for restart it
+means the replacement extension confirmed startup on the intended conversation.
+It does **not** promise a changed executable version, completed TUI rendering, or
+peer-message readiness. `No response` means unconfirmed, not necessarily failed;
+inspect the pane before trying again. Exit 0 means the batch ran, not that every
+pane applied it. There is no automatic retry or simulated terminal input.
+Workmux's Python command never signals a process or respawns a pane; only an
+opted-in Pi can restart itself.
+
+For a scrollable popup, add either optional binding to `~/.tmux.conf` yourself.
+Both `workmux` and `less` (with `--mouse` support) must be on tmux's `PATH`.
+The popup changes presentation only, not targeting or readiness checks.
 
 ```tmux
 bind-key M-r run-shell -b 'workmux --socket #{q:socket_path} pi reload --popup #{q:client_name} 2>&1'
+# Optional restart binding; inspect ALL target panes before using it.
+bind-key M-R run-shell -b 'workmux --socket #{q:socket_path} pi restart --popup #{q:client_name} 2>&1'
 ```
 
-Prefix followed by Alt+r requests the reload immediately. When it finishes, the
-popup appears in the client that invoked the binding. It fits the results up to
-85% of that client's width and 75% of its height. The table lists panes where
-tmux sees `pi` running in the foreground. It shows both the `window.pane` index
-(such as `1.2`) and the stable pane ID (such as `%26`). Use the arrow keys to
-scroll vertically or horizontally, Page Up/Down or the mouse wheel to scroll
-vertically, and `q` to close.
-
-Pi skips panes with an active run, a draft, or a blocking prompt reported by an
-extension. `Applied` means Pi acknowledged its reload; `No response` means it
-could not be confirmed, not necessarily that it failed. There is no automatic
-retry or simulated typing. `No reload handler` means the pane did not advertise
-support. If you updated the integration in an already-open Pi, run `/reload`
-there once to load it before using the binding.
+Prefix followed by Alt+r reloads; Prefix followed by Alt+Shift+r restarts. When
+the batch finishes, its popup appears in the invoking client, capped at 85% of
+its width and 75% of its height. The table shows the `window.pane` index (such as
+`1.2`) and stable pane ID (such as `%26`). Use arrows to scroll vertically or
+horizontally, Page Up/Down or the mouse wheel to scroll vertically, and `q` to
+close.
 
 ### Manual activity reporting
 

@@ -327,19 +327,32 @@ def parser() -> argparse.ArgumentParser:
         plugin.add_argument(
             "--agent-dir", help="Override Pi's personal agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)",
         ).completer = completion.directories
-    reload_pi = pi_actions.add_parser(
-        "reload", help="Request /reload in ready Pi panes on the selected tmux server",
-        description="Request /reload server-wide on the selected tmux server, including non-Workmux sessions. "
-                    "There is no pane selector. Targets interactive foreground Pi with the Workmux Pi extension loaded; "
-                    "busy panes, drafts, and blocking prompts are skipped. Load a newly installed extension with "
-                    "a manual /reload in Pi first.",
-        epilog="A per-pane table goes to stdout by default. Exit 0 does not mean all panes reloaded: "
-               "Applied means Pi acknowledged reload; No response means it was not confirmed.",
-    )
-    reload_pi.add_argument(
-        "--popup", metavar="CLIENT", help="Show the same results in an attached client's popup (requires less "
-                                         "with --mouse); changes output only, not which panes are reloaded",
-    ).completer = completion.clients
+    for action, summary, description, receipt in (
+        ("reload", "Request /reload in ready Pi panes on the selected tmux server",
+         "Request /reload without replacing the Pi executable; unsaved sessions are supported.",
+         "Pi acknowledged reload"),
+        ("restart", "Restart Pi panes on their current saved conversations",
+         "Restart Pi with a fresh executable lookup on each target's inherited PATH, resuming its exact saved "
+         "conversation. Skips unsaved sessions, unsafe branches, and unsupported launches. No rollback after "
+         "shutdown: a launch failure can return to the shell or close a directly launched pane. "
+         "WARNING: active !/!! shell jobs and built-in dialogs such as /settings cannot be detected reliably "
+         "and may be interrupted. Inspect ALL target Pi panes before restarting.",
+         "the replacement Pi confirmed the intended conversation, not TUI or peer-message readiness"),
+    ):
+        operation = pi_actions.add_parser(
+            action, help=summary,
+            description=description + " Targets interactive foreground Pi server-wide on the selected tmux server, "
+                        "including non-Workmux sessions. There is no pane selector. Requires the Workmux Pi extension; "
+                        "observable busy panes, drafts, and blocking extension prompts are skipped. "
+                        "Install or update with workmux pi install, then load it with a manual /reload in Pi first.",
+            epilog=f"A per-pane table goes to stdout by default. Exit 0 does not mean all panes {action}ed: "
+                   f"Applied means {receipt}; No response means unconfirmed, not necessarily failed. "
+                   "There is no automatic retry or fallback to the other operation.",
+        )
+        operation.add_argument(
+            "--popup", metavar="CLIENT", help="Show the same results in an attached client's popup (requires less "
+                                             "with --mouse); changes output only, not which panes are targeted",
+        ).completer = completion.clients
 
     agent = commands.add_parser("agent", help="Report an agent's state for sidebar window indicators")
     agents = agent.add_subparsers(dest="action", required=True)
@@ -488,11 +501,11 @@ def main(argv: list[str] | None = None) -> int:
             roots = args.root[0] if args.root and len(args.root) == 1 else args.root
             tmux.report_agent_state(require_pane(args), args.state, args.pid, roots)
         elif args.command == "pi":
-            from .pi_reload import reload_popup, reload_table
+            from .pi_reload import request_popup, request_table
             if args.popup is None:
-                print(reload_table(tmux))
+                print(request_table(tmux, args.action))
             else:
-                reload_popup(tmux, args.popup)
+                request_popup(tmux, args.popup, args.action)
         elif args.command == "dispatch":
             tmux.dispatch(args.binding, require_pane(args))
         elif args.command == "session":

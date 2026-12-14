@@ -70,7 +70,7 @@ class BashCompletionTests(unittest.TestCase):
         self.assertEqual(self.complete("workmux team new --p"), {"--profile"})
         self.assertEqual(self.complete("workmux team reset --p"), {"--profile"})
         self.assertEqual(self.complete("workmux team reset --profile "), set())
-        self.assertEqual(self.complete("workmux pi "), {"install", "uninstall", "status", "reload"})
+        self.assertEqual(self.complete("workmux pi "), {"install", "uninstall", "status", "reload", "restart"})
         self.assertEqual(self.complete("workmux pi inst"), {"install"})
         self.assertNotIn("install", self.complete("workmux inst"))
         self.assertNotIn("uninstall", self.complete("workmux uninst"))
@@ -87,6 +87,7 @@ class BashCompletionTests(unittest.TestCase):
         socket = self.root / "missing-socket"
         self.assertEqual(self.complete(f"workmux --socket {socket} session select "), set())
         self.assertEqual(self.complete(f"workmux --socket {socket} team status --pane "), set())
+        self.assertEqual(self.complete(f"workmux --socket {socket} pi restart --popup "), set())
         self.assertFalse(socket.exists())
 
     @unittest.skipUnless(shutil.which("tmux"), "tmux required for live completion")
@@ -118,6 +119,7 @@ class BashCompletionTests(unittest.TestCase):
                 self.assertEqual(self.complete("workmux --server demo session select --index "), {"1"})
                 self.assertIn(pane_id, self.complete("workmux team status --pane %"))
                 self.assertEqual(self.complete("workmux pi reload --popup "), {client_name})
+                self.assertEqual(self.complete("workmux pi restart --popup "), {client_name})
                 self.assertEqual(self.complete("workmux enable --client "), {client_name})
                 self.assertEqual(self.complete("workmux --server de"), {"demo"})
                 self.assertEqual(self.complete("workmux --socket ./oth"), {r"./other\ socket"})

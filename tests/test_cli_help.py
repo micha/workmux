@@ -103,7 +103,7 @@ class CliHelpTests(unittest.TestCase):
         self.assertRegex(help_text, r"not (?:a security boundary|security isolation)")
 
     def test_pi_extension_help_explains_installation_safety_and_status_scope(self):
-        self.assert_mentions(self.help_text("pi"), "install", "uninstall", "status", "reload")
+        self.assert_mentions(self.help_text("pi"), "install", "uninstall", "status", "reload", "restart")
         for action in ("install", "uninstall"):
             self.assert_mentions(self.help_text("pi", action), "Pi", "edited", "unowned", "symlinks",
                                  "/reload", "--agent-dir", "$PI_CODING_AGENT_DIR", "~/.pi/agent")
@@ -119,6 +119,18 @@ class CliHelpTests(unittest.TestCase):
                              "prompt", "Applied", "No response", "Exit 0 does not mean all panes reloaded",
                              "--popup", "less", "changes output only")
         self.assertNotIn("--pane", help_text)
+
+    def test_pi_restart_leaf_explains_scope_receipt_and_activity_risks(self):
+        help_text = self.help_text("pi", "restart")
+        self.assert_mentions(help_text, "selected tmux server", "non-Workmux sessions", "saved conversation",
+                             "inherited PATH", "Skips unsaved sessions", "unsafe branches", "unsupported launches",
+                             "No rollback", "directly launched pane", "WARNING", "!/!!", "/settings",
+                             "Inspect ALL target Pi panes", "observable busy", "drafts", "extension prompts",
+                             "Applied", "replacement Pi confirmed", "not TUI or peer-message readiness",
+                             "unconfirmed, not necessarily failed", "Exit 0 does not mean all panes restarted",
+                             "no automatic retry or fallback", "workmux pi install", "manual /reload", "--popup")
+        self.assertNotIn("--pane", help_text)
+        self.assertNotIn("--force", help_text)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""One-shot Pi reload requests over the current tmux server's pane options."""
+"""Fixed Pi reload/restart requests over one pane-local tmux mailbox."""
 
 from dataclasses import dataclass, field
 import os
@@ -8,34 +8,49 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from typing import Literal
 import unicodedata
 from uuid import uuid4
 
 from .core import Tmux, WorkmuxError
 
 
+Action = Literal["reload", "restart"]
 _TOKEN = "@workmux-pi-reload-token"
+_RESTART_TOKEN = "@workmux-pi-restart-token"
 _REQUEST = "@workmux-pi-reload-request"
 _RESULT = "@workmux-pi-reload-result"
 _ID = r"[0-9a-f]{32}"
-_REQUEST_FORMAT = re.compile(rf"{_ID}:{_ID}:([0-9]{{1,16}})")
+_REQUEST_FORMAT = re.compile(rf"{_ID}:{_ID}:([0-9]{{1,16}})(?::restart)?")
 _IS_PI = "#{&&:#{!:#{pane_dead}},#{==:#{pane_current_command},pi}}"
 _PANE_FORMAT = ("#{pane_id}\t#{s/[\t\r\n]/ /:session_name}\t#{window_index}.#{pane_index}\t"
-                + "\t".join("#{" + option + "}" for option in (_TOKEN, _REQUEST)))
-_RESULTS = {"applied": "Applied", "draft": "Skipped: draft", "busy": "Skipped: busy",
-            "prompt": "Skipped: prompt", "failed": "Reload failed"}
-_TIMEOUT = 5.0
+                + "\t".join("#{" + option + "}" for option in (_TOKEN, _RESTART_TOKEN, _REQUEST)))
+_SHARED_RESULTS = {"draft": "Skipped: draft", "busy": "Skipped: busy", "prompt": "Skipped: prompt"}
+_RESULTS = {
+    "reload": {**_SHARED_RESULTS, "applied": "Applied", "failed": "Reload failed"},
+    "restart": {**_SHARED_RESULTS, "restarted": "Applied", "failed": "Restart failed",
+                "session": "Skipped: no saved session", "branch": "Skipped: unsafe branch",
+                "launch": "Skipped: unsupported launch", "executable": "Skipped: missing executable",
+                "preflight": "Restart preflight failed", "mismatch": "Resume mismatch"},
+}
+_TIMEOUTS = {"reload": 5.0, "restart": 10.0}
 _POLL_INTERVAL = 0.05
 _MISSING_PANE = ("can't find pane:", "can't find window:", "can't find session:")
+
+
+def _validate_action(action: str) -> None:
+    if action not in _TIMEOUTS:
+        raise ValueError("Pi action must be reload or restart")
 
 
 @dataclass
 class _Pane:
     id: str
     token: str
+    restart_token: str
     request: str
     locations: set[tuple[str, str]] = field(default_factory=set)
-    result: str = "No reload handler"
+    result: str = ""
 
 
 def _panes(tmux: Tmux) -> dict[str, _Pane]:
@@ -43,19 +58,21 @@ def _panes(tmux: Tmux) -> dict[str, _Pane]:
     output = tmux.run("list-panes", "-a", "-f", _IS_PI, "-F", _PANE_FORMAT, missing_ok=True)
     for line in output.split("\n"):
         fields = line.split("\t")
-        if len(fields) != 5 or not re.fullmatch(r"%[0-9]+", fields[0]):
+        if len(fields) != 6 or not re.fullmatch(r"%[0-9]+", fields[0]):
             continue
-        pane_id, session, index, token, request = fields
-        pane = panes.setdefault(pane_id, _Pane(pane_id, token, request))
+        pane_id, session, index, token, restart_token, request = fields
+        pane = panes.setdefault(pane_id, _Pane(pane_id, token, restart_token, request))
         pane.locations.add((re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", session), index))
     return panes
 
 
-def _advertise(tmux: Tmux, pane: _Pane, request: str) -> str:
-    # Exact comparisons in the tmux queue, not just in the Python snapshot. Never
-    # target a new runtime or replace a request written by another invocation.
+def _advertise(tmux: Tmux, pane: _Pane, request: str, action: Action) -> str:
+    # Compare again in tmux's queue: never target a new listener, replace another
+    # caller's request, or restart without the same live capability advertisement.
     condition = (f"#{{&&:{_IS_PI},#{{&&:#{{==:#{{{_TOKEN}}},{pane.token}}},"
                  f"#{{==:#{{{_REQUEST}}},{pane.request}}}}}}}")
+    if action == "restart":
+        condition = f"#{{&&:{condition},#{{==:#{{{_RESTART_TOKEN}}},{pane.token}}}}}"
     try:
         accepted = tmux.run(
             "if-shell", "-F", "-t", pane.id, condition,
@@ -71,8 +88,8 @@ def _advertise(tmux: Tmux, pane: _Pane, request: str) -> str:
 
 
 def _clear(tmux: Tmux, pane: _Pane, request: str) -> None:
-    # This is best-effort: an expired request cannot be executed and a later
-    # invocation can replace it. Do not clear newer requests or their replies.
+    # Best-effort and exact-request guarded. Never clear a newer request/reply or
+    # either listener token, including a replacement runtime's advertisement.
     try:
         tmux.run("if-shell", "-F", "-t", pane.id, f"#{{==:#{{{_REQUEST}}},{request}}}",
                  f"set-option -pqu -t {pane.id} {_REQUEST} ; set-option -pqu -t {pane.id} {_RESULT}",
@@ -81,19 +98,24 @@ def _clear(tmux: Tmux, pane: _Pane, request: str) -> None:
         pass
 
 
-def reload_panes(tmux: Tmux, *, timeout: float = _TIMEOUT) -> list[tuple[str, str, str, str]]:
-    """Request one reload per registered pane; `Applied` requires a matching reply."""
+def request_panes(tmux: Tmux, action: Action = "reload", *,
+                  timeout: float | None = None) -> list[tuple[str, str, str, str]]:
+    """Request one fixed operation per pane; only its matching receipt is Applied."""
+    _validate_action(action)
+    if timeout is None:
+        timeout = _TIMEOUTS[action]
     panes = _panes(tmux)
     deadline = time.monotonic() + timeout
     expires = (time.time_ns() // 1_000_000) + int(timeout * 1000)
     pending: dict[str, tuple[_Pane, str, str]] = {}
     try:
         for pane in panes.values():
-            if not re.fullmatch(_ID, pane.token):
+            pane.result = f"No {action} handler"
+            if not re.fullmatch(_ID, pane.token) or (action == "restart" and pane.restart_token != pane.token):
                 continue
             previous = _REQUEST_FORMAT.fullmatch(pane.request)
-            if pane.request and not previous:
-                pane.result = "Invalid reload request"
+            if pane.request and (not previous or int(previous[1]) > time.time_ns() // 1_000_000 + 60_000):
+                pane.result = "Invalid Pi request"
                 continue
             if previous and int(previous[1]) > time.time_ns() // 1_000_000:
                 pane.result = "Already requested"
@@ -102,11 +124,15 @@ def reload_panes(tmux: Tmux, *, timeout: float = _TIMEOUT) -> list[tuple[str, st
                 pane.result = "Not requested: time limit"
                 continue
             request_id = uuid4().hex
-            request = f"{pane.token}:{request_id}:{expires}"
-            pane.result = _advertise(tmux, pane, request)
-            if not pane.result:
+            request = f"{pane.token}:{request_id}:{expires}" + (":restart" if action == "restart" else "")
+            # Track the attempt before dispatch: tmux may execute the command
+            # even if its acknowledgment is lost or the subprocess raises.
+            pending[pane.id] = pane, request_id, request
+            pane.result = _advertise(tmux, pane, request, action)
+            if pane.result:
+                del pending[pane.id]
+            else:
                 pane.result = "No response"
-                pending[pane.id] = pane, request_id, request
         remaining = set(pending)
         while remaining:
             output = tmux.run("list-panes", "-a", "-F", f"#{{pane_id}}\t#{{{_RESULT}}}", missing_ok=True)
@@ -118,8 +144,8 @@ def reload_panes(tmux: Tmux, *, timeout: float = _TIMEOUT) -> list[tuple[str, st
                 found.add(pane_id)
                 pane, request_id, _ = pending[pane_id]
                 reply_id, _, status = reply.partition(":")
-                if reply_id == request_id and status in _RESULTS:
-                    pane.result = _RESULTS[status]
+                if reply_id == request_id and status in _RESULTS[action]:
+                    pane.result = _RESULTS[action][status]
                     remaining.remove(pane_id)
             for pane_id in remaining - found:
                 panes[pane_id].result = "Pane closed"
@@ -143,8 +169,8 @@ def _width(text: str) -> int:
                2 if unicodedata.east_asian_width(char) in ("W", "F") else 1 for char in text)
 
 
-def reload_table(tmux: Tmux) -> str:
-    rows = reload_panes(tmux)
+def request_table(tmux: Tmux, action: Action = "reload") -> str:
+    rows = request_panes(tmux, action)
     if not rows:
         return "No running Pi panes."
     header = ("Session", "Index", "Pane ID", "Result")
@@ -194,25 +220,27 @@ def _popup_less() -> str:
     return executable
 
 
-def reload_popup(tmux: Tmux, client: str) -> None:
-    """Wait for the reload and show its snapshot on the invoking tmux client."""
+def request_popup(tmux: Tmux, client: str, action: Action = "reload") -> None:
+    """Run one batch and show its completed snapshot on the invoking client."""
+    _validate_action(action)
     less = _popup_less()
-    pid, _, _ = _popup_client(tmux, client)
-    table = reload_table(tmux)
+    pid, width, height = _popup_client(tmux, client)
+    if width * 85 // 100 < 3 or height * 75 // 100 < 4:
+        raise WorkmuxError(f"tmux client is too small for the Pi {action} popup.")
+    table = request_table(tmux, action)
     current_pid, width, height = _popup_client(tmux, client)
     if pid != current_pid:
-        raise WorkmuxError(f"tmux client changed while reloading Pi: {client!r}")
+        raise WorkmuxError(f"tmux client changed during Pi {action}: {client!r}")
     w, h = _popup_size(table, width, height)
     if w < 3 or h < 4:
-        raise WorkmuxError("tmux client is too small for the Pi reload popup.")
+        raise WorkmuxError(f"tmux client is too small for the Pi {action} popup.")
 
-    with TemporaryDirectory(prefix="workmux-pi-reload-") as directory:
+    with TemporaryDirectory(prefix=f"workmux-pi-{action}-") as directory:
         output = Path(directory) / "results.txt"
         output.write_text(table + "\n", encoding="utf-8")
         # tmux waits for the popup to close, so the file stays readable by less.
         # Pass paths via the environment, not as executable shell text.
-        tmux.run("display-popup", "-c", client, "-EE", "-T", "Pi reload", "-w", str(w), "-h", str(h),
+        tmux.run("display-popup", "-c", client, "-EE", "-T", f"Pi {action}", "-w", str(w), "-h", str(h),
                  "-e", "LESS=", "-e", "LESSCHARSET=utf-8", "-e", "LESSSECURE=1", "-e", "LESSHISTFILE=-",
-                 "-e", f"WORKMUX_PI_RELOAD_LESS={less}",
-                 "-e", f"WORKMUX_PI_RELOAD_OUTPUT={output}",
-                 'exec "$WORKMUX_PI_RELOAD_LESS" -+F -S --mouse < "$WORKMUX_PI_RELOAD_OUTPUT"')
+                 "-e", f"WORKMUX_PI_LESS={less}", "-e", f"WORKMUX_PI_OUTPUT={output}",
+                 'exec "$WORKMUX_PI_LESS" -+F -S --mouse < "$WORKMUX_PI_OUTPUT"')

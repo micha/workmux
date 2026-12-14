@@ -26,7 +26,7 @@ from workmux.cli import main
 from workmux.core import Tmux, WorkmuxError, quote_tmux
 from workmux.integration import FOCUS_HOOK_OPTION
 from workmux.layouts import LAYOUTS
-from workmux.pi_reload import reload_panes
+from workmux.pi_reload import request_panes
 from workmux.plugins import install_pi
 from workmux.sidebar import sidebar_rows
 from workmux.status import WindowIndicators
@@ -69,7 +69,24 @@ class TmuxIntegrationTests(unittest.TestCase):
         self.stop_readers = threading.Event()
 
     def tearDown(self):
-        self.tmux.run("kill-server", missing_ok=True)
+        # kill-server returns before every pane process finishes. In particular,
+        # an installed sidebar may still create its private cache directory while
+        # tempfile cleanup is traversing HOME. Wait for the known live leaders.
+        pids = set()
+        snapshot_error = None
+        try:
+            pids.update(int(pid) for pid in self.tmux.run(
+                "list-panes", "-a", "-f", "#{!:#{pane_dead}}", "-F", "#{pane_pid}", missing_ok=True,
+            ).splitlines() if pid.isdecimal())
+        except WorkmuxError as error:
+            if str(error) not in ("no current target", "server exited unexpectedly"):
+                snapshot_error = error
+        finally:
+            try:
+                self.tmux.run("kill-server", missing_ok=True)
+            except WorkmuxError as error:
+                if str(error) not in ("no current target", "server exited unexpectedly"):
+                    snapshot_error = error
         for client in self.clients:
             try:
                 client.wait(timeout=3)
@@ -81,7 +98,17 @@ class TmuxIntegrationTests(unittest.TestCase):
             reader.join(timeout=2)
         for fd in self.master_fds:
             os.close(fd)
+        for pid in pids:
+            def ended():
+                try:
+                    os.kill(pid, 0)
+                    return False
+                except ProcessLookupError:
+                    return True
+            eventually(ended, f"fixture pane process {pid} did not exit", timeout=5)
         self.temporary.cleanup()
+        if snapshot_error:
+            raise snapshot_error
 
     def session(self, name="project-a"):
         session = self.tmux.new_session(name, self.temporary.name)
@@ -2715,7 +2742,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             return eventually(lambda: value if (value := option(pane, request_option)) != previous else None)
 
         with ThreadPoolExecutor(max_workers=1) as executor:
-            batch = executor.submit(reload_panes, self.tmux, timeout=2)
+            batch = executor.submit(request_panes, self.tmux, timeout=2)
             ready_request = new_request(ready, expired)
             busy_request = new_request(busy)
             new_request(unconfirmed)
@@ -2736,6 +2763,104 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertEqual(option(claimed, request_option), claim)
         self.assertEqual(option(other, request_option), "")
 
+    def test_pi_restart_shares_mailboxes_and_requires_replacement_receipts(self):
+        pi = self.fake_pi()
+        first, ready = self.native_session("ready", pi)
+        second, busy = self.native_session("busy", pi)
+        panes = {name: self.native_session(name, pi)[1] for name in
+                 ("reload-only", "wrong-capability", "unconfirmed", "progress", "claimed", "closing")}
+        self.tmux.run("link-window", "-ds", first + ":", "-t", second + ":4")
+        token_option, capability = "@workmux-pi-reload-token", "@workmux-pi-restart-token"
+        request_option, result_option = "@workmux-pi-reload-request", "@workmux-pi-reload-result"
+        for index, pane in enumerate((ready, busy, *panes.values()), 1):
+            token = f"{index:032x}"
+            self.tmux.run("set-option", "-p", "-t", pane, token_option, token)
+            if pane != panes["reload-only"]:
+                self.tmux.run("set-option", "-p", "-t", pane, capability,
+                              "f" * 32 if pane == panes["wrong-capability"] else token)
+            eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") == "pi")
+        expired = f"{'0' * 31}1:{'a' * 32}:1"
+        claim = f"{'0' * 31}7:{'b' * 32}:{time.time_ns() // 1_000_000 + 30000}"
+        self.tmux.run("set-option", "-p", "-t", ready, request_option, expired)
+        self.tmux.run("set-option", "-p", "-t", panes["claimed"], request_option, claim)
+        def option(pane, name):
+            return self.tmux.run("show-options", "-pqv", "-t", pane, name)
+        def advertised(pane, previous=""):
+            return eventually(lambda: value if (value := option(pane, request_option)) != previous else None)
+        newer = f"{'e' * 32}:{'d' * 32}:{time.time_ns() // 1_000_000 + 30000}:restart"
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            batch = executor.submit(request_panes, self.tmux, "restart", timeout=2)
+            requests = {pane: advertised(pane, expired if pane == ready else "") for pane in
+                        (ready, busy, panes["unconfirmed"], panes["progress"], panes["closing"])}
+            self.assertTrue(all(value.endswith(":restart") for value in requests.values()))
+            # A replacement advertises a fresh listener; the old request's cleanup must not clear it.
+            for name in (token_option, capability):
+                self.tmux.run("set-option", "-p", "-t", ready, name, "c" * 32)
+            for pane, status in ((ready, "restarted"), (busy, "busy"),
+                                 (panes["unconfirmed"], "applied"), (panes["progress"], "restarting:123")):
+                self.tmux.run("set-option", "-p", "-t", pane, result_option, requests[pane].split(":")[1] + ":" + status)
+            # A later caller owns this mailbox now; cleanup may not remove its request or result.
+            self.tmux.run("set-option", "-p", "-t", panes["progress"], request_option, newer)
+            self.tmux.run("set-option", "-p", "-t", panes["progress"], result_option, "d" * 32 + ":restarted")
+            self.tmux.run("kill-pane", "-t", panes["closing"])
+            self.assertEqual(batch.result(), sorted([
+                ("busy", "0.0", busy, "Skipped: busy"), ("busy, ready", "4.0, 0.0", ready, "Applied"),
+                ("claimed", "0.0", panes["claimed"], "Already requested"),
+                ("closing", "0.0", panes["closing"], "Pane closed"),
+                ("progress", "0.0", panes["progress"], "No response"),
+                ("reload-only", "0.0", panes["reload-only"], "No restart handler"),
+                ("unconfirmed", "0.0", panes["unconfirmed"], "No response"),
+                ("wrong-capability", "0.0", panes["wrong-capability"], "No restart handler"),
+            ]))
+        for pane in (ready, busy, panes["unconfirmed"]):
+            self.assertEqual(option(pane, request_option), "")
+            self.assertEqual(option(pane, result_option), "")
+        self.assertEqual(option(ready, token_option), "c" * 32)
+        self.assertEqual(option(ready, capability), "c" * 32)
+        self.assertEqual(option(panes["claimed"], request_option), claim)
+        self.assertEqual(option(panes["progress"], request_option), newer)
+        self.assertEqual(option(panes["progress"], result_option), "d" * 32 + ":restarted")
+
+    def test_pi_reload_and_restart_compete_for_one_live_mailbox(self):
+        from workmux import pi_reload
+        _, pane = self.native_session("compete", self.fake_pi())
+        for option in ("@workmux-pi-reload-token", "@workmux-pi-restart-token"):
+            self.tmux.run("set-option", "-p", "-t", pane, option, "a" * 32)
+        eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") == "pi")
+        barrier = threading.Barrier(2)
+        advertise = pi_reload._advertise
+        def simultaneous(*args):
+            barrier.wait(timeout=5)
+            return advertise(*args)
+        with patch("workmux.pi_reload._advertise", side_effect=simultaneous), ThreadPoolExecutor(max_workers=2) as executor:
+            batches = [executor.submit(request_panes, self.tmux, action, timeout=2) for action in ("reload", "restart")]
+            request = eventually(lambda: self.tmux.run("show-options", "-pqv", "-t", pane, "@workmux-pi-reload-request"))
+            status = "restarted" if request.endswith(":restart") else "applied"
+            self.tmux.run("set-option", "-p", "-t", pane, "@workmux-pi-reload-result", request.split(":")[1] + ":" + status)
+            self.assertEqual(sorted(batch.result()[0][-1] for batch in batches), ["Applied", "Handler or request changed"])
+        for option in ("@workmux-pi-reload-request", "@workmux-pi-reload-result"):
+            self.assertEqual(self.tmux.run("show-options", "-pqv", "-t", pane, option), "")
+
+    def test_pi_restart_advertisement_rechecks_live_capability_and_foreground(self):
+        from workmux.pi_reload import _advertise, _panes
+        _, pane = self.native_session("guard", self.fake_pi())
+        token, capability, mailbox = "@workmux-pi-reload-token", "@workmux-pi-restart-token", "@workmux-pi-reload-request"
+        eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") == "pi")
+        for mutation in (capability, token, mailbox, "foreground"):
+            for name in (token, capability):
+                self.tmux.run("set-option", "-p", "-t", pane, name, "a" * 32)
+            self.tmux.run("set-option", "-pqu", "-t", pane, mailbox)
+            snapshot = _panes(self.tmux)[pane]
+            if mutation == "foreground":
+                self.tmux.run("respawn-pane", "-k", "-t", pane, "sleep 60")
+                eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") != "pi")
+            else:
+                self.tmux.run("set-option", "-p", "-t", pane, mutation, "b" * 32)
+            self.assertEqual(_advertise(self.tmux, snapshot, f"{'a' * 32}:{'c' * 32}:1:restart", "restart"),
+                             "Handler or request changed")
+            self.assertEqual(self.tmux.run("show-options", "-pqv", "-t", pane, mailbox),
+                             "b" * 32 if mutation == mailbox else "")
+
     def test_pi_reload_cli_prints_an_empty_state_or_boxed_rows(self):
         def reload_output():
             return subprocess.run(["workmux", "--socket", self.socket, "pi", "reload"],
@@ -2754,8 +2879,32 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             "└─────────┴───────┴─────────┴───────────────────┘",
         ])
 
+    def test_pi_restart_cli_prints_an_empty_state_or_handler_rows(self):
+        def output():
+            return subprocess.run(["workmux", "--socket", self.socket, "pi", "restart"],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  check=True, timeout=15).stdout
+        self.native_session("other")
+        self.assertEqual(output(), "No running Pi panes.\n")
+        _, pane = self.native_session("native", self.fake_pi())
+        eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") == "pi")
+        table = output()
+        self.assertIn("Session", table)
+        self.assertIn("Index", table)
+        self.assertIn("Pane ID", table)
+        self.assertIn("Result", table)
+        self.assertIn(pane, table)
+        self.assertIn("No restart handler", table)
+
     @unittest.skipUnless(shutil.which("less"), "less is needed for the Pi reload popup")
     def test_pi_reload_popup_binding_shows_completed_results_on_the_invoking_client(self):
+        self.assert_pi_request_popup("reload")
+
+    @unittest.skipUnless(shutil.which("less"), "less is needed for the Pi restart popup")
+    def test_pi_restart_popup_binding_shows_completed_results_on_the_invoking_client(self):
+        self.assert_pi_request_popup("restart")
+
+    def assert_pi_request_popup(self, action):
         help_output = subprocess.run(["less", "--help"], capture_output=True, check=True, timeout=5)
         if b"--mouse" not in help_output.stdout:
             self.skipTest("less does not support --mouse")
@@ -2767,10 +2916,13 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         agent_session, pane = self.native_session("ready", self.fake_pi())
         request = "@workmux-pi-reload-request"
         self.tmux.run("set-option", "-p", "-t", pane, "@workmux-pi-reload-token", "1" * 32)
+        if action == "restart":
+            self.tmux.run("set-option", "-p", "-t", pane, "@workmux-pi-restart-token", "1" * 32)
         eventually(lambda: self.tmux.run("display-message", "-pt", pane, "#{pane_current_command}") == "pi")
+        title = f"Pi {action}".encode()
         self.tmux.run("source-file", "-", input=(
             "bind-key M-r run-shell -b 'workmux --socket #{q:socket_path} "
-            "pi reload --popup #{q:client_name} 2>&1'\n"
+            f"pi {action} --popup #{{q:client_name}} 2>&1'\n"
         ))
         caller_output, other_output = bytearray(), bytearray()
         master, _, client = self.attach(caller, caller_output)
@@ -2778,16 +2930,17 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         os.write(master, b"\x02\x1br")
         advertised = eventually(lambda: self.tmux.run("show-options", "-pqv", "-t", pane, request),
                                 "popup binding did not request the reload")
-        self.assertNotIn(b"Pi reload", caller_output)
+        self.assertNotIn(title, caller_output)
+        self.assertEqual(advertised.endswith(":restart"), action == "restart")
         self.tmux.run("set-option", "-p", "-t", pane, "@workmux-pi-reload-result",
-                      advertised.split(":")[1] + ":applied")
+                      advertised.split(":")[1] + (":restarted" if action == "restart" else ":applied"))
 
         try:
-            eventually(lambda: b"Pi reload" in caller_output and b"Applied" in caller_output,
+            eventually(lambda: title in caller_output and b"Applied" in caller_output,
                        "completed result did not appear on the invoking client")
         except AssertionError as error:
             self.fail(f"{error}: caller={bytes(caller_output)!r}, other={bytes(other_output)!r}")
-        self.assertNotIn(b"Pi reload", other_output)
+        self.assertNotIn(title, other_output)
         os.write(master, b"q")
         # A native binding can run again only once the popup is dismissed.
         self.tmux.run("bind-key", "F6", "set-option", "-p", "-t", caller_pane, "@popup-dismissed", "yes")
@@ -2811,7 +2964,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             return self.tmux.run("show-options", "-pqv", "-t", pane, "@workmux-pi-reload-token")
 
         first_token = eventually(registration, "Pi did not register its reload handler")
-        self.assertEqual(reload_panes(self.tmux), [("pi-native", "0.0", pane, "Applied")])
+        self.assertEqual(request_panes(self.tmux), [("pi-native", "0.0", pane, "Applied")])
         eventually(lambda: registration() not in ("", first_token), "Pi did not register after reload")
         capture = lambda: self.tmux.run("capture-pane", "-p", "-t", pane)
         eventually(lambda: "Reloaded keybindings" in capture(), "Pi did not finish redrawing after reload")
@@ -2820,7 +2973,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
             eventually(lambda: "my unsent draft" in capture(), "Pi did not render the draft")
         except AssertionError as error:
             self.fail(f"{error}: {capture()!r}")
-        self.assertEqual(reload_panes(self.tmux), [("pi-native", "0.0", pane, "Skipped: draft")])
+        self.assertEqual(request_panes(self.tmux), [("pi-native", "0.0", pane, "Skipped: draft")])
         self.assertIn("my unsent draft", capture())
 
     def test_session_name_collision_preserves_native_session(self):

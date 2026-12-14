@@ -4,8 +4,9 @@
  * Desktop notifications require `allow-passthrough on` (or `all`) in tmux.
  * Reload with /reload. Run /workmux-notify-test and switch away from your terminal.
  */
-import { randomBytes } from "node:crypto";
-import { basename } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { accessSync, constants, statSync } from "node:fs";
+import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // Never allow titles/paths supplied by tools to inject terminal controls.
@@ -132,13 +133,16 @@ async function registerTeamWorker(pi: ExtensionAPI, ctx: ExtensionContext, reaso
   }
 }
 
+const restartOption = "@workmux-pi-restart-token";
+const restartEnvironment = "WORKMUX_PI_RESTART";
 const tokenOption = "@workmux-pi-reload-token";
 const requestOption = "@workmux-pi-reload-request";
 const resultOption = "@workmux-pi-reload-result";
 const reloadCommand = "workmux-internal-reload";
 const reloadDescription = "Internal command for workmux's tmux reload request";
 
-type ReloadRequest = { value: string; token: string; id: string; expires: number };
+type PiAction = "reload" | "restart";
+type ReloadRequest = { value: string; token: string; id: string; expires: number; action: PiAction };
 type ReloadListener = {
   socket: string;
   pane: string;
@@ -146,18 +150,186 @@ type ReloadListener = {
   abort: AbortController;
   registration?: Promise<boolean>;
   pending?: ReloadRequest;
+  running?: boolean;
 };
 
 function parseRequest(value: string): ReloadRequest | undefined {
-  const match = /^([0-9a-f]{32}):([0-9a-f]{32}):([0-9]{1,16})$/.exec(value);
+  const match = /^([0-9a-f]{32}):([0-9a-f]{32}):([0-9]{1,16})(:restart)?$/.exec(value);
   if (!match || match[0] !== value) return;
-  const [, token, id, deadline] = match;
+  const [, token, id, deadline, restart] = match;
   const expires = Number(deadline);
-  if (Number.isSafeInteger(expires) && expires > Date.now()) return { value, token, id, expires };
+  if (Number.isSafeInteger(expires) && expires > Date.now() && expires <= Date.now() + 60_000) {
+    return { value, token, id, expires, action: restart ? "restart" : "reload" };
+  }
+}
+
+// This is a deliberately closed copy of Pi's documented program-resume policy,
+// not its private parser. Never discard an unknown restriction or replay input.
+export function restartArguments(argv: readonly string[]): string[] | undefined {
+  if (argv.length < 2 || !isAbsolute(argv[0]) || !/^(node|nodejs)(\.exe)?$/.test(basename(argv[0])) ||
+      !isAbsolute(argv[1]) || basename(argv[1]) !== "cli.js") return;
+  // Pi preprocesses --agent-dir separately, even where its parser would see an
+  // option value. Its effective absolute directory is already in the environment.
+  const source: string[] = [];
+  for (let i = 2; i < argv.length; i++) {
+    if (argv[i] === "--") { source.push(...argv.slice(i)); break; }
+    if (argv[i] === "--agent-dir") { if (!argv[++i]) return; }
+    else source.push(argv[i]);
+  }
+  const values = new Set(["--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill",
+    "--prompt-template", "--theme", "--use-theme", "--system-prompt", "--append-system-prompt", "--models",
+    "--tui-mode", "--mode"]);
+  const flags = new Set(["--no-tools", "-nt", "--no-builtin-tools", "-nbt", "--no-extensions", "-ne",
+    "--no-mcp", "--no-skills", "-ns", "--no-prompt-templates", "-np", "--no-themes", "--no-context-files",
+    "-nc", "--approve", "-a", "--no-approve", "-na", "--offline", "--verbose"]);
+  const discardValues = new Set(["--session", "--session-id", "--fork", "--session-dir", "--provider",
+    "--model", "--thinking", "--name", "-n"]);
+  const discardFlags = new Set(["--continue", "-c", "--resume", "-r", "--no-session"]);
+  const args: string[] = [];
+  for (let i = 0; i < source.length; i++) {
+    const arg = source[i];
+    if (arg === "--") break;
+    if (values.has(arg) || discardValues.has(arg)) {
+      const value = source[++i];
+      if (value === undefined || value.includes("\0")) return;
+      if (arg === "--mode" && value !== "text" || arg === "--tui-mode" && !["fullscreen", "regular"].includes(value)) return;
+      if (values.has(arg)) args.push(arg, value);
+    } else if (flags.has(arg)) args.push(arg);
+    else if (discardFlags.has(arg)) continue;
+    else if (arg.startsWith("-") || arg.includes("\0")) return;
+    // Positional prompts and @files are one-shot inputs, never resume settings.
+  }
+  return args;
+}
+
+export function restartExecutable(path: string | undefined): string | undefined {
+  if (!path) return;
+  for (const directory of path.split(delimiter)) {
+    // Refuse a relative/empty entry before selecting any later executable.
+    if (!isAbsolute(directory)) return;
+    const candidate = join(directory, "pi");
+    try {
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      }
+    } catch { /* Continue searching absolute PATH entries. */ }
+  }
+}
+
+type SessionIdentity = { file: string; id: string; leaf: string | null; cwd: string };
+const identityDigest = (identity: SessionIdentity) => createHash("sha256")
+  .update(JSON.stringify([identity.file, identity.id, identity.leaf, identity.cwd])).digest("hex");
+function sessionIdentity(ctx: ExtensionContext): SessionIdentity | undefined {
+  const file = ctx.sessionManager.getSessionFile();
+  const id = ctx.sessionManager.getSessionId();
+  const leaf = ctx.sessionManager.getLeafId();
+  if (typeof file !== "string" || !isAbsolute(file) || typeof id !== "string" || !id ||
+      leaf !== null && typeof leaf !== "string" || !isAbsolute(ctx.cwd)) return;
+  return { file: resolve(file), id, leaf, cwd: resolve(ctx.cwd) };
+}
+
+type RestartPlan = { executable: string; args: string[]; identity: SessionIdentity; env: NodeJS.ProcessEnv; cwd: string };
+type RestartFailure = "session" | "branch" | "launch" | "executable" | "preflight";
+function prepareRestart(ctx: ExtensionContext): RestartPlan | RestartFailure {
+  const identity = sessionIdentity(ctx);
+  if (!identity) return "session";
+  try {
+    if (!statSync(identity.file).isFile()) return "session";
+    accessSync(identity.file, constants.R_OK);
+  } catch { return "session"; }
+  const entries = ctx.sessionManager.getEntries();
+  if ((entries.at(-1)?.id ?? null) !== identity.leaf) return "branch";
+  // Pi keeps the process cwd while /resume can select another project. Relative
+  // resources and trust overrides must never be reapplied to a different project.
+  // "Continue here" for a missing stored cwd does not rewrite the header: an
+  // ordinary reopen could target its original project if it reappears.
+  const header = ctx.sessionManager.getHeader();
+  if (identity.cwd !== process.cwd() || typeof header?.cwd !== "string" ||
+      !isAbsolute(header.cwd) || resolve(header.cwd) !== identity.cwd) return "launch";
+  // Node flags are not in process.argv. Dropping --permission, loaders or
+  // imports could broaden access or bypass a wrapper; a fresh Pi lookup cannot
+  // safely reconstruct these. NODE_OPTIONS remains in the inherited environment.
+  if (process.execArgv.length !== 0) return "launch";
+  const args = restartArguments(process.argv);
+  const sessionDir = ctx.sessionManager.getSessionDir();
+  if (!args || typeof sessionDir !== "string" || !isAbsolute(sessionDir)) return "launch";
+  const executable = restartExecutable(process.env.PATH);
+  if (!executable) return "executable";
+  return { executable, args: [executable, ...args, "--session-dir", sessionDir, "--session", identity.file],
+    identity, env: { ...process.env }, cwd: process.cwd() };
+}
+
+type RestartReceipt = { request: ReloadRequest; pane: string; pid: number; digest: string };
+function consumeRestartReceipt(): RestartReceipt | undefined {
+  const value = process.env[restartEnvironment];
+  delete process.env[restartEnvironment];
+  if (!value || value.length > 1024 || /[^0-9a-f:%]/.test(value)) return;
+  try {
+    const fields = value.split(":");
+    if (fields.length !== 7 || fields[0] !== "1" || !/^%[0-9]+$/.test(fields[1]) ||
+        !/^[1-9][0-9]{0,15}$/.test(fields[2]) || !/^[0-9a-f]{64}$/.test(fields[6])) return;
+    const pid = Number(fields[2]);
+    const request = parseRequest(`${fields[3]}:${fields[4]}:${fields[5]}:restart`);
+    if (request && Number.isSafeInteger(pid)) return { request, pane: fields[1], pid, digest: fields[6] };
+  } catch { /* Malformed one-use environment is discarded even outside the TUI. */ }
 }
 
 function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
   let listener: ReloadListener | undefined;
+  let receipt = consumeRestartReceipt();
+  let handoff: { cleanup: boolean; ready: boolean; cancel: () => void; beginCleanup: () => void } | undefined;
+  const restartSupported = () => typeof process.execve === "function" && process.platform !== "win32";
+  function cancelRestart(): void { handoff?.cancel(); }
+
+  function armRestart(target: ReloadListener, request: ReloadRequest, plan: RestartPlan,
+                      ctx: ExtensionContext): void {
+    cancelRestart();
+    const marker = `1:${target.pane}:${process.pid}:${request.token}:${request.id}:${request.expires}:${identityDigest(plan.identity)}`;
+    const environment = { ...plan.env, [restartEnvironment]: marker };
+    const executable = plan.executable;
+    const args = [...plan.args];
+    const cwd = plan.cwd;
+    const signals: [NodeJS.Signals, () => void][] = [];
+    let unsubscribe: (() => void) | undefined;
+    const releaseInput = () => {
+      const release = unsubscribe;
+      unsubscribe = undefined;
+      try { release?.(); } catch { /* Cancellation must not prevent Pi cleanup. */ }
+    };
+    const state = { cleanup: false, ready: false, beginCleanup: () => {
+      state.cleanup = true;
+      // Drop UI cleanup while the context is still live, never from the exit hook.
+      releaseInput();
+    }, cancel: () => {
+      process.off("exit", exit);
+      for (const [signal, handler] of signals) process.off(signal, handler);
+      releaseInput();
+      if (handoff === state) handoff = undefined;
+    } };
+    const exit = (code: number) => {
+      const ready = state.ready;
+      state.cancel();
+      if (code !== 0 || !ready || process.cwd() !== cwd) return;
+      try { process.execve!(executable, args, environment); }
+      catch { try { process.stderr.write("workmux: Pi restart exec failed.\n"); } catch { /* Terminal gone. */ } }
+    };
+    handoff = state;
+    process.once("exit", exit);
+    // Pi handles these signals as clean quits too. They must never turn a
+    // concurrent terminal close or explicit termination into a restart.
+    for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as NodeJS.Signals[]) {
+      if (process.listenerCount(signal) > 0) {
+        const handler = () => state.cancel();
+        signals.push([signal, handler]);
+        process.prependListener(signal, handler);
+      }
+    }
+    unsubscribe = ctx.ui.onTerminalInput?.(() => {
+      if (!state.cleanup) state.cancel();
+      return undefined;
+    });
+  }
 
   async function tmux(target: ReloadListener, args: string[], wait = false): Promise<string | undefined> {
     try {
@@ -171,12 +343,14 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
     }
   }
 
-  const owned = (target: ReloadListener) => equals(tokenOption, target.token);
+  const owned = (target: ReloadListener, action: PiAction = "reload") => action === "restart"
+    ? `#{&&:${equals(tokenOption, target.token)},${equals(restartOption, target.token)}}`
+    : equals(tokenOption, target.token);
 
   async function writeResult(target: ReloadListener, request: ReloadRequest, status: string,
                              previous = "", requireOwner = true): Promise<boolean> {
     const mailbox = `#{&&:${equals(requestOption, request.value)},${equals(resultOption, previous)}}`;
-    const guard = requireOwner ? `#{&&:${owned(target)},${mailbox}}` : mailbox;
+    const guard = requireOwner ? `#{&&:${owned(target, request.action)},${mailbox}}` : mailbox;
     const output = await tmux(target, ["if-shell", "-F", "-t", target.pane, guard,
       `set-option -p -t ${target.pane} ${resultOption} ${request.id}:${status} ; display-message -p accepted`]);
     return output === "accepted";
@@ -206,29 +380,55 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
       const request = target?.pending;
       if (!target || !request || args || ctx.mode !== "tui") return;
       target.pending = undefined;
-      if (request.expires <= Date.now()) return;
-      const refused = blocked(ctx);
-      if (refused) {
-        await writeResult(target, request, refused);
-        return;
-      }
-      const handoff = `${request.id}:reloading:${process.pid}`;
-      if (!await writeResult(target, request, `reloading:${process.pid}`)) return;
-      // The editor or run may have changed while tmux was marking the request.
-      if (target.abort.signal.aborted || request.expires <= Date.now()) return;
-      const recheck = blocked(ctx);
-      if (recheck) {
-        await writeResult(target, request, recheck, handoff);
-        return;
-      }
+      if (target.running || request.expires <= Date.now()) return;
+      target.running = true;
+      const progress = `${request.action === "restart" ? "restarting" : "reloading"}:${process.pid}`;
+      const claim = `${request.id}:${progress}`;
+      let committed = false;
       try {
-        await ctx.reload();
-      } catch {
-        // Failures before runtime replacement still have a live listener below.
+        const refused = blocked(ctx);
+        if (refused) { await writeResult(target, request, refused); return; }
+        let plan: RestartPlan | undefined;
+        if (request.action === "restart") {
+          if (!restartSupported()) { await writeResult(target, request, "launch"); return; }
+          try {
+            const prepared = prepareRestart(ctx);
+            if (typeof prepared === "string") { await writeResult(target, request, prepared); return; }
+            plan = prepared;
+          } catch { await writeResult(target, request, "preflight"); return; }
+        }
+        if (!await writeResult(target, request, progress)) return;
+        const recheck = () => {
+          if (target.abort.signal.aborted || listener !== target || request.expires <= Date.now()) return "cancelled";
+          const refused = blocked(ctx);
+          if (refused) return refused;
+          if (plan && (process.cwd() !== plan.cwd || resolve(ctx.cwd) !== plan.cwd ||
+              identityDigest(sessionIdentity(ctx) ?? { file: "", id: "", leaf: null, cwd: "" }) !== identityDigest(plan.identity))) return "preflight";
+        };
+        let changed = recheck();
+        if (changed) { if (changed !== "cancelled") await writeResult(target, request, changed, claim); return; }
+        if (request.action === "restart" && plan) {
+          // Last async boundary: do not commit a cancelled claim, newer owner,
+          // edited draft or changed conversation after preparing the resume plan.
+          const guard = `#{&&:${owned(target, "restart")},#{&&:${equals(requestOption, request.value)},${equals(resultOption, claim)}}}`;
+          if (await tmux(target, ["if-shell", "-F", "-t", target.pane, guard, "display-message -p accepted"]) !== "accepted") return;
+          changed = recheck();
+          if (changed) { if (changed !== "cancelled") await writeResult(target, request, changed, claim); return; }
+          // No await between the final readiness check and graceful shutdown.
+          // isIdle + the synchronous command guard prevent a deferred shutdown.
+          try {
+            armRestart(target, request, plan, ctx);
+            ctx.shutdown();
+            committed = true;
+          } catch { cancelRestart(); await writeResult(target, request, "failed", claim); }
+          return;
+        }
+        try { await ctx.reload(); } catch { /* Still live if replacement failed. */ }
+        // Only a replacement runtime can acknowledge either operation.
+        if (!target.abort.signal.aborted) await writeResult(target, request, "failed", claim);
+      } finally {
+        if (!committed) target.running = false;
       }
-      // After session_shutdown the old context is invalid. The replacement
-      // session_start alone acknowledges an applied reload.
-      if (!target.abort.signal.aborted) await writeResult(target, request, "failed", handoff);
     },
   });
 
@@ -243,7 +443,7 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
         const request = value && parseRequest(value);
         if (signal.aborted || !request || request.token !== target.token || request.id === seen) continue;
         seen = request.id;
-        const refused = blocked(ctx);
+        const refused = target.running ? "busy" : blocked(ctx);
         if (refused || !hasReloadCommand()) {
           await writeResult(target, request, refused ?? "failed");
           continue;
@@ -264,6 +464,8 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
   }
 
   async function start(ctx: ExtensionContext, reason: string): Promise<void> {
+    const startupReceipt = receipt;
+    receipt = undefined;
     if (listener) return;
     const paneTarget = interactiveTmuxTarget(ctx);
     if (!paneTarget || !hasReloadCommand()) return;
@@ -274,17 +476,34 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
       if (reason === "reload") {
         const value = await tmux(target, ["display-message", "-p", "-t", pane, `#{${requestOption}}`]);
         const request = value && parseRequest(value);
-        if (request && !target.abort.signal.aborted) {
+        if (request?.action === "reload" && !target.abort.signal.aborted) {
           await writeResult(target, request, "applied", `${request.id}:reloading:${process.pid}`, false);
         }
       }
       if (target.abort.signal.aborted) return false;
-      return await tmux(target, ["set-option", "-p", "-t", pane, tokenOption, target.token]) !== undefined;
+      const registration = `set-option -p -t ${pane} ${tokenOption} ${target.token} ; ` +
+        (restartSupported() ? `set-option -p -t ${pane} ${restartOption} ${target.token}`
+          : `set-option -pqu -t ${pane} ${restartOption}`);
+      if (await tmux(target, ["if-shell", "-F", "-t", pane, "1", registration]) === undefined) return false;
+      if (reason === "startup" && startupReceipt && startupReceipt.pane === pane && startupReceipt.pid === process.pid &&
+          startupReceipt.request.expires > Date.now() && !target.abort.signal.aborted) {
+        const identity = sessionIdentity(ctx);
+        const branch = ctx.sessionManager.getBranch();
+        const matches = identity && (identityDigest(identity) === startupReceipt.digest || branch.some((entry) =>
+          identityDigest({ ...identity, leaf: entry.id }) === startupReceipt.digest));
+        const request = startupReceipt.request;
+        await writeResult(target, request, matches ? "restarted" : "mismatch", `${request.id}:restarting:${process.pid}`);
+      }
+      return true;
     })();
     if (await target.registration && !target.abort.signal.aborted) void waitForRequests(target, ctx).catch(() => {});
   }
 
-  async function stop(): Promise<void> {
+  async function stop(reason?: string): Promise<void> {
+    if (handoff) {
+      if (reason !== "quit") cancelRestart();
+      else handoff.beginCleanup();
+    }
     const target = listener;
     if (!target) return;
     listener = undefined;
@@ -293,10 +512,10 @@ function setupReload(pi: ExtensionAPI, promptOpen: () => boolean) {
     // handler itself. Only wait for any short registration already underway.
     await target.registration;
     await tmux(target, ["if-shell", "-F", "-t", target.pane, owned(target),
-      `set-option -pqu -t ${target.pane} ${tokenOption}`]);
+      `set-option -pqu -t ${target.pane} ${tokenOption} ; set-option -pqu -t ${target.pane} ${restartOption}`]);
   }
 
-  return { start, stop };
+  return { start, stop, cancelRestart, cleaned: () => { if (handoff?.cleanup) handoff.ready = true; } };
 }
 
 const notificationModes = ["never", "blocked", "always", "auto"] as const;
@@ -432,6 +651,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_tree", (_event, ctx) => {
+    reload.cancelRestart();
     restoreNotifications(ctx);
     void reportTeamContext(ctx);
   });
@@ -441,11 +661,13 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact", (_event, ctx) => { void reportTeamContext(ctx); });
   pi.on("model_select", (_event, ctx) => { void reportTeamContext(ctx); });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    await Promise.all([reload.stop(), report(ctx, "idle"), reportTeamContext(ctx, true)]);
+  pi.on("session_shutdown", async (event, ctx) => {
+    await Promise.all([reload.stop(event.reason), report(ctx, "idle"), reportTeamContext(ctx, true)]);
+    reload.cleaned();
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
+    reload.cancelRestart();
     const sections = event.systemPromptOptions?.sections;
     if (!sections || !teamPrompts.shared) return;
     const role = await activeTeamRole(pi, ctx);
@@ -455,6 +677,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_start", (_event, ctx) => {
+    reload.cancelRestart();
     outcome = "completed";
     active = true;
     return report(ctx, "working");
@@ -465,6 +688,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("ui_prompt_start", (event, ctx) => {
+    reload.cancelRestart();
     promptOpen = true;
     // Prompt lifecycle handlers must not wait for a slow location lookup.
     void notify(ctx, "prompt", event.title);

@@ -61,8 +61,9 @@
   `workmux/team_launch.py` implements the optional Bubblewrap filesystem
   guardrail, not a security boundary. Preserve host filesystem access and Pi
   state except for explicit mount rules; never fall back to plain Pi on failure.
-- `workmux/pi_reload.py`: one-shot requests to registered Pi runtimes using
-  pane-scoped tmux options and a `wait-for` wakeup, never terminal input.
+- `workmux/pi_reload.py`: shared one-shot fixed reload/restart transport for
+  registered Pi runtimes using one pane-scoped mailbox and a `wait-for` wakeup,
+  never terminal input. Keep executable/argv/session planning inside Pi.
 - `workmux/resources/`: bundled Pi lifecycle extension. Use native events and
   root-session identity, not transcripts or guesses from tool output. The
   reviewable Pi team guidance lives under
@@ -140,8 +141,21 @@
   Resolve automatic team policy from verified live membership, not launch
   environment alone; restore session preferences from the active branch on
   session start and tree navigation. Keep the diagnostic notification ungated.
-- Pi reload is opt-in and fixed to `/reload`. Recheck readiness in Pi, discard
-  expired requests, and require a matching runtime acknowledgment for `Applied`.
+- Pi reload/restart are separate fixed, opt-in operations sharing one mailbox.
+  Recheck observable readiness in Pi, discard expired requests, and preserve
+  operation-specific acknowledgments: reload requires its replacement extension
+  runtime; restart requires fresh process-image startup on the intended saved
+  conversation with matching pane/PID/request and session/branch identity.
+  Never kill processes, respawn panes, inject terminal input, or fall back between
+  operations. Resolve executable/argv/environment/session details inside Pi,
+  preserve restrictions, and refuse unsafe/unknown launches before shutdown.
+  Restart uses normal graceful cleanup before one synchronous exit-time execve;
+  there is no rollback after shutdown. Pi 1.10.0 cannot reliably expose active
+  standalone !/!! jobs or built-in selectors through public readiness APIs.
+  Restart remains enabled with that explicit user-visible limitation: warn users
+  to inspect ALL target panes, and retain every available run/queue/draft/extension
+  prompt check. Do not infer activity from output, claim all active work is
+  protected, intercept other extensions' shell backends, or introduce a force flag.
 - Insert team windows after the caller without switching windows or modifying the
   caller's focus, panes, or layout. Let tmux handle insertion and renumbering.
   On setup failure, roll back the new window only if its remaining panes are
