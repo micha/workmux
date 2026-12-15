@@ -932,7 +932,7 @@ alert. The Pi extension sends the bell automatically. Each pane has one
 report; the window's indicator aggregates its agents. Optional absolute `--root`
 metadata does not change sidebar placement.
 
-### Machine-readable activity snapshot
+### Machine-readable activity snapshots
 
 Read the visible agent rows on a tmux server without a source pane, running
 sidebar, or attached client:
@@ -945,8 +945,24 @@ workmux --socket /path/to/tmux.sock agent list --json
 
 The same server-selection rules apply as for other commands: inside tmux the
 current server is used by default; outside tmux the default is the server named
-`workmux`. This command never starts a server or changes alerts, focus, options,
-or sidebar caches.
+`workmux`. These read-only commands never start a server or change alerts,
+focus, options, or sidebar caches.
+
+For a continuous stream of complete snapshots in the same format:
+
+```sh
+workmux --socket /path/to/tmux.sock agent watch --json
+```
+
+`watch` samples immediately and then about once a second. It writes and flushes
+one line when the snapshot changes, including when the last agent disappears,
+plus a full unchanged snapshot every 10 seconds as a heartbeat. It uses a
+monotonic clock and does not replay transitions between samples. There is no
+background service or automatic reconnect; the process owns the stream until
+you stop it with Ctrl-C (exit 130) or SIGTERM (exit 143). A closed reader ends
+quietly with exit 0. If a complete frame cannot be written within three seconds,
+the watcher exits nonzero rather than queueing snapshots indefinitely; the final
+line can be incomplete on an interrupted or failed write.
 
 Output is one compact UTF-8 JSON object followed by LF, with `version: 1` and an
 `agents` array. Each row contains `session_id`, `session_name`, `window_id`,
@@ -968,9 +984,11 @@ and activity in sessions not enabled for Workmux are excluded.
 
 A reachable server with no visible agents returns `{"version":1,"agents":[]}`.
 A missing server, timeout, failed query, or snapshot larger than 4 MiB before LF
-instead exits nonzero with a diagnostic on stderr and no snapshot on stdout.
-Queries are also bounded to three seconds and 16 MiB of raw tmux output, so an
-unusually large or slow server can fail even when the public snapshot would fit.
+instead exits nonzero with a diagnostic on stderr and no snapshot for the failed
+sample. `watch` stops on these errors rather than emitting an empty snapshot or
+reconnecting. Queries are also bounded to three seconds and 16 MiB of raw tmux
+output, so an unusually large or slow server can fail even when the public
+snapshot would fit.
 
 ### Terminal setup
 

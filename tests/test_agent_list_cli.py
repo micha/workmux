@@ -14,9 +14,8 @@ from workmux.core import WorkmuxError
 
 
 class AgentListCliTests(unittest.TestCase):
-    def test_json_is_required_and_no_pane_or_watch_interface_is_added(self):
-        for arguments in (("agent", "list"), ("agent", "list", "--json", "--pane", "%1"),
-                          ("agent", "watch", "--json")):
+    def test_json_is_required_and_no_source_pane_is_accepted(self):
+        for arguments in (("agent", "list"), ("agent", "list", "--json", "--pane", "%1")):
             with self.subTest(arguments=arguments), patch("workmux.cli.Tmux") as tmux, \
                     patch("sys.stderr", new_callable=io.StringIO):
                 with self.assertRaises(SystemExit) as error:

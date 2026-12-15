@@ -33,6 +33,9 @@
   rows to managed sessions explicitly, reuse sidebar report/team validation and
   ordering, and select only the versioned public fields. Bound each tmux read and
   the UTF-8 frame before writing; query failures are errors, never empty snapshots.
+- `workmux/activity_watch.py`: monotonic sampling and full-snapshot heartbeats using
+  the exact public reader/encoder. Keep one bounded frame, no queue, and direct
+  deadline-bounded fd writes; restore fd state and stop quietly on closed readers.
 - `workmux/session_prompt.py`: interactive session creation and directory completion.
 - `workmux/layouts.py`: pure geometry and portable tmux layout serialization.
 - `workmux/sidebar.py`: terminal rendering and session navigation. Keep cursor

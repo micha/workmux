@@ -121,7 +121,19 @@ class CliHelpTests(unittest.TestCase):
                              "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
                              "timeout", "nonzero", "stderr", "no snapshot")
         self.assertNotIn("--pane", help_text)
-        self.assertNotIn("watch", self.help_text("agent"))
+        self.assertIn("watch", self.help_text("agent"))
+
+    def test_agent_watch_help_explains_streaming_and_lifecycle(self):
+        help_text = self.help_text("agent", "watch")
+        self.assert_mentions(help_text, "--json", "Required", "Read-only", "enabled sessions",
+                             "No source pane, sidebar, or attached client", "never starts a server",
+                             "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
+                             "timeout", "nonzero", "stderr", "failed sample", "immediately",
+                             "once a second", "only changes", "including empty", "heartbeat every 10 seconds",
+                             "flushed immediately", "three seconds", "closed pipe ends quietly",
+                             "No reconnect or event replay", "Ctrl-C", "SIGTERM")
+        self.assertNotIn("--pane", help_text)
+        self.assertNotIn("--interval", help_text)
 
     def test_pi_reload_leaf_explains_server_wide_scope_and_acknowledgment(self):
         help_text = self.help_text("pi", "reload")
