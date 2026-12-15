@@ -35,7 +35,7 @@ public struct MenuSource: Identifiable, Equatable, Sendable {
         switch state {
         case .connecting: return "Connecting — counts unknown"
         case .live: return "Live"
-        case .offline: return "Offline — counts unknown"
+        case .offline: return "Offline — counts unknown. Reload to reconnect."
         }
     }
 }
@@ -53,9 +53,13 @@ public enum MenuPresentationState: Equatable, Sendable {
 /// A pure replacement value suitable for updating an open or closed menu.
 public struct MenuPresentation: Equatable, Sendable {
     public let sources: [MenuSource]
+    /// Payload-free configuration or settings-opening feedback. Existing live
+    /// sources remain visible when a replacement configuration is invalid.
+    public let notice: String?
 
-    public init(sources: [MenuSource] = []) {
+    public init(sources: [MenuSource] = [], notice: String? = nil) {
         self.sources = sources
+        self.notice = notice
     }
 
     /// SourceActivity already deduplicates linked locations within each source.

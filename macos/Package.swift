@@ -12,17 +12,25 @@ let package = Package(
         .target(name: "WorkmuxActivity"),
         .target(name: "WorkmuxMenuPresentation", dependencies: ["WorkmuxActivity"]),
         .target(
+            name: "WorkmuxMenuRuntime",
+            dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]
+        ),
+        .target(
             name: "WorkmuxMenuUI",
             dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]
         ),
         .executableTarget(
             name: "WorkmuxMenu",
-            dependencies: ["WorkmuxMenuUI", "WorkmuxMenuPresentation"]
+            dependencies: ["WorkmuxMenuUI", "WorkmuxMenuPresentation", "WorkmuxMenuRuntime"]
         ),
         .testTarget(name: "WorkmuxActivityTests", dependencies: ["WorkmuxActivity"]),
         .testTarget(
             name: "WorkmuxMenuPresentationTests",
             dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]
+        ),
+        .testTarget(
+            name: "WorkmuxMenuRuntimeTests",
+            dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation", "WorkmuxMenuRuntime"]
         )
     ]
 )

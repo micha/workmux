@@ -3,8 +3,8 @@ import SwiftUI
 import WorkmuxActivity
 import WorkmuxMenuPresentation
 
-/// Synthetic activity is only used by these DEBUG previews. The app's entry
-/// point always creates an empty MenuModel instead of selecting a demo.
+/// Synthetic activity is only used by these DEBUG previews. Normal launch
+/// loads explicit settings and never selects these samples.
 @MainActor
 private struct WorkmuxMenuPreviews: PreviewProvider {
     static var previews: some View {

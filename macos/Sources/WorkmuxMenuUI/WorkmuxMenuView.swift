@@ -2,7 +2,7 @@ import SwiftUI
 import WorkmuxActivity
 import WorkmuxMenuPresentation
 
-/// M6 can replace this value on the main actor as sources change. This layer
+/// The app replaces this value on the main actor as sources change. This layer
 /// does not read settings, launch children, or retain unavailable activity.
 @MainActor
 public final class MenuModel: ObservableObject {
@@ -73,6 +73,12 @@ public struct WorkmuxMenuView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundColor(.secondary)
                     .accessibilityLabel(Text(verbatim: model.presentation.accessibilityLabel))
+                if let notice = model.presentation.notice {
+                    Text(verbatim: notice)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding()
 
@@ -82,7 +88,7 @@ public struct WorkmuxMenuView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("No sources configured")
                         .font(.headline)
-                    Text("Add an explicit source to begin monitoring. Workmux does not discover or monitor servers automatically.")
+                    Text("Choose Open Settings…, add an explicit local source, save the file, then Reload. Workmux does not discover or monitor servers automatically.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding()

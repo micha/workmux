@@ -990,6 +990,14 @@ reconnecting. Queries are also bounded to three seconds and 16 MiB of raw tmux
 output, so an unusually large or slow server can fail even when the public
 snapshot would fit.
 
+### Optional macOS menu bar
+
+The native, menu-only app can monitor explicitly configured local servers without
+attaching a terminal. It starts no monitoring until you add sources. See the
+[macOS app guide](macos/README.md) for a reviewed build, settings, reload and
+current limitations. Development archives are unsigned; SSH and automatic
+recovery are not available yet.
+
 ### Terminal setup
 
 Sidebar reporting works without desktop notifications or passthrough. Desktop

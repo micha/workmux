@@ -53,8 +53,28 @@ jobs:
           swift build --package-path macos
           printf '\nActivity libraries and native menu executable build passed.\n' | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Test decoding, snapshot reduction and menu presentation
+      - name: Test decoding, processes, settings and menu integration
         run: |
           set -euo pipefail
           swift test --package-path macos
           printf '\nActivity package tests passed on the runner OS.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build release app and verify the extracted archive
+        id: bundle
+        run: |
+          set -euo pipefail
+          scripts/build-macos-app.sh
+          {
+            printf '\n### Unsigned local app\n\n'
+            printf -- '- Archive: `WorkmuxMenu-%s-%s.zip`\n' "$(git rev-parse HEAD)" "$(uname -m)"
+            printf -- '- Release executable, architecture and menu-only plist verified after extraction.\n'
+            printf -- '- Artifact retention: 7 days. Not signed or notarized; no desktop launch tested.\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reviewed revision app archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bundle.outputs.artifact_name }}
+          path: ${{ steps.bundle.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 7

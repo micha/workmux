@@ -1,24 +1,66 @@
 import AppKit
 import SwiftUI
 import WorkmuxMenuPresentation
+import WorkmuxMenuRuntime
 import WorkmuxMenuUI
 
 @main
 @MainActor
 struct WorkmuxMenuApp: App {
-    // Normal launch is deliberately setup-only. M6 will supply explicitly
-    // configured sources; sample activity exists only in DEBUG previews.
-    @StateObject private var model = MenuModel()
+    @NSApplicationDelegateAdaptor(WorkmuxMenuDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra {
-            WorkmuxMenuView(
-                model: model,
-                actions: MenuActions(quit: { NSApplication.shared.terminate(nil) })
-            )
+            WorkmuxMenuView(model: delegate.model, actions: delegate.actions)
         } label: {
-            WorkmuxMenuLabel(presentation: model.presentation)
+            LiveMenuLabel(model: delegate.model)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+/// Observe the same model outside the popover so closed-menu counts update.
+@MainActor
+private struct LiveMenuLabel: View {
+    @ObservedObject var model: MenuModel
+
+    var body: some View {
+        WorkmuxMenuLabel(presentation: model.presentation)
+    }
+}
+
+@MainActor
+private final class WorkmuxMenuDelegate: NSObject, NSApplicationDelegate {
+    let model = MenuModel()
+    private var terminating = false
+    private lazy var controller = LocalMenuController { [weak model = self.model] presentation in
+        model?.presentation = presentation
+    }
+
+    var actions: MenuActions {
+        MenuActions(
+            openSettings: { [weak self] in
+                self?.controller.openSettings { NSWorkspace.shared.open($0) }
+            },
+            reload: { [weak self] in
+                guard let self else { return }
+                Task { await self.controller.reload() }
+            },
+            quit: { NSApplication.shared.terminate(nil) }
+        )
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await controller.reload() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        Task {
+            await controller.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }

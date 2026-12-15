@@ -79,6 +79,13 @@
 - `workmux/completion.py`: opt-in Bash completion from the argparse parser.
   Use bounded, read-only queries on the same server as the command; never start
   tmux or run a workmux action from a completion callback.
+- `macos/Sources/WorkmuxMenuRuntime/`: whole-file local settings validation and
+  the main-actor local menu controller. Keep configuration failures payload-free,
+  preserve the active configuration on validation failure, invalidate connection
+  IDs before shutdown, and await child reaping before replacement. M7 extends
+  lifecycle/freshness here; M8 adds an explicit source kind and command builder,
+  not arbitrary command templates. `macos/README.md` owns app setup/schema usage;
+  `scripts/build-macos-app.sh` owns reproducible release bundle assembly.
 
 ## Behavioral contracts
 
@@ -262,11 +269,14 @@ python3 -m pip install -e .
 - The workflow uses the installed Swift/Xcode toolchain to run
   `swift build --package-path macos` and `swift test --package-path macos`.
   The package targets macOS 13+ and includes the Foundation activity and menu
-  presentation libraries, their tests, and the native SwiftUI `WorkmuxMenu`
-  executable. Normal launch shows setup guidance with no configured sources;
-  sample activity is confined to previews. CI builds the executable but does
-  not launch the menu, bundle an app, or start tmux. It needs no repository
-  secrets or signing.
+  presentation/runtime libraries, their tests, and the native SwiftUI `WorkmuxMenu`
+  executable. Missing/empty settings show setup guidance with no monitoring;
+  sample activity is confined to previews. CI builds a release menu-only `.app`,
+  verifies its plist/executable/architecture after zip extraction, and uploads an
+  unsigned artifact named `WorkmuxMenu-FULL_COMMIT-ARCH` for seven days. It does
+  not launch the menu or start tmux and needs no repository secrets or signing.
+  `scripts/build-macos-app.sh [OUTPUT_DIRECTORY]` reproduces this archive on a
+  Mac from a clean app/build revision; it never installs anything.
 - Get explicit approval for the branch and push scope before publishing. An
   approved push to `ci/menu/**` triggers CI without changing the default branch;
   newer runs cancel superseded runs on the same branch. Manual dispatch requires
