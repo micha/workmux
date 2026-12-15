@@ -263,8 +263,10 @@ python3 -m pip install -e .
   this workflow on the default branch first; after approval, use the Actions UI
   or `gh workflow run macos.yml --ref BRANCH`. Do not create a PR or merge as part
   of verification.
-- Find the run for the exact revision from Linux with
-  `gh run list --workflow macos.yml --branch BRANCH --commit "$(git rev-parse HEAD)"`.
+- In the pushed checkout, find the `macOS` run for the exact revision with
+  `gh run list --branch BRANCH --commit "$(git rev-parse HEAD)"`. Omit
+  `--workflow macos.yml`: GitHub looks up filenames on the default branch and
+  returns 404 if the workflow exists only on the opt-in branch.
   Inspect failures with `gh run view RUN_ID --log-failed` or the Actions UI; use
   `gh run view RUN_ID --log` for full metadata and compiler output. Fix locally
   and publish compiler fixes only within the approved push scope.
