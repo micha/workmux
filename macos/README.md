@@ -27,6 +27,10 @@ archive and open `WorkmuxMenu.app`. This is an unsigned, unnotarized development
 build, not a public release. If macOS blocks it, build the reviewed revision
 locally or leave launch verification pending; do not weaken system protections.
 
+Use the [desktop acceptance checklist](ACCEPTANCE.md) for exact-revision build
+checks, an isolated remote-only Lima fixture, optional local/mixed sources,
+visuals, recovery and cleanup. Desktop results remain pending until recorded.
+
 ## Opt in to monitoring
 
 First launch with no settings shows setup guidance and starts no watcher. Choose
