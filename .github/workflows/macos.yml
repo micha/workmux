@@ -1,0 +1,80 @@
+name: macOS
+
+on:
+  push:
+    branches:
+      - 'ci/menu/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  activity-menu:
+    name: Activity menu build and tests
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Record revision, runner and toolchain
+        run: |
+          set -euo pipefail
+          {
+            printf '## macOS Swift package checks\n\n'
+            printf -- '- Revision: `%s`\n' "$(git rev-parse HEAD)"
+            printf -- '- Run: %s/%s/actions/runs/%s (attempt %s)\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf -- '- Runner label: `macos-15`\n'
+            printf -- '- Architecture: `%s` (runner: `%s`)\n' "$(uname -m)" "$RUNNER_ARCH"
+            printf -- '- Package minimum: macOS 13.0 (tests run on the runner OS, not macOS 13)\n'
+            printf '\n### macOS\n\n```text\n'
+            sw_vers
+            printf '```\n\n### Swift\n\n```text\n'
+            xcrun swiftc --version
+            printf '```\n\n### Xcode\n\n```text\n'
+            xcodebuild -version
+            printf '```\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the activity libraries and native menu executable
+        run: |
+          set -euo pipefail
+          swift build --package-path macos
+          printf '\nActivity libraries and native menu executable build passed.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Test decoding, processes, settings and menu integration
+        run: |
+          set -euo pipefail
+          swift test --package-path macos
+          printf '\nActivity package tests passed on the runner OS.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build release app and verify the extracted archive
+        id: bundle
+        run: |
+          set -euo pipefail
+          scripts/build-macos-app.sh
+          {
+            printf '\n### Unsigned local app\n\n'
+            printf -- '- Archive: `WorkmuxMenu-%s-%s.zip`\n' "$(git rev-parse HEAD)" "$(uname -m)"
+            printf -- '- Release executable, architecture and menu-only plist verified after extraction.\n'
+            printf -- '- Artifact retention: 7 days. Not signed or notarized; no desktop launch tested.\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the reviewed revision app archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.bundle.outputs.artifact_name }}
+          path: ${{ steps.bundle.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 7

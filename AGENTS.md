@@ -29,6 +29,13 @@
   and dispatch. Preserve native fallback behavior in non-enabled sessions.
 - `workmux/core.py`: tmux operations, sidebar/layout helpers, and internal defaults
   for the optional isolated-server workflow.
+- `workmux/activity.py`: strict read-only public agent snapshots. Join activity
+  rows to managed sessions explicitly, reuse sidebar report/team validation and
+  ordering, and select only the versioned public fields. Bound each tmux read and
+  the UTF-8 frame before writing; query failures are errors, never empty snapshots.
+- `workmux/activity_watch.py`: monotonic sampling and full-snapshot heartbeats using
+  the exact public reader/encoder. Keep one bounded frame, no queue, and direct
+  deadline-bounded fd writes; restore fd state and stop quietly on closed readers.
 - `workmux/session_prompt.py`: interactive session creation and directory completion.
 - `workmux/layouts.py`: pure geometry and portable tmux layout serialization.
 - `workmux/sidebar.py`: terminal rendering and session navigation. Keep cursor
@@ -72,6 +79,13 @@
 - `workmux/completion.py`: opt-in Bash completion from the argparse parser.
   Use bounded, read-only queries on the same server as the command; never start
   tmux or run a workmux action from a completion callback.
+- `macos/Sources/WorkmuxMenuRuntime/`: whole-file local settings validation and
+  the main-actor local menu controller. Keep configuration failures payload-free,
+  preserve the active configuration on validation failure, invalidate connection
+  IDs before shutdown, and await child reaping before replacement. M7 extends
+  lifecycle/freshness here; M8 adds an explicit source kind and command builder,
+  not arbitrary command templates. `macos/README.md` owns app setup/schema usage;
+  `scripts/build-macos-app.sh` owns reproducible release bundle assembly.
 
 ## Behavioral contracts
 
@@ -245,6 +259,44 @@ python3 -m pip install -e .
   validated without testing them.
 - Check `git diff --check` before finishing. Update human-facing documentation
   when workflows or limitations change.
+
+### macOS CI from Linux or Lima
+
+- Keep Pi, Workmux teams, Python tests and private tmux tests in Linux. Use
+  `.github/workflows/macos.yml` on GitHub-hosted `macos-15` for Apple SDK checks;
+  do not use a shared checkout, host build helper, self-hosted runner or remote
+  login to a developer's Mac. GitHub Actions is optional development tooling.
+- The workflow uses the installed Swift/Xcode toolchain to run
+  `swift build --package-path macos` and `swift test --package-path macos`.
+  The package targets macOS 13+ and includes the Foundation activity and menu
+  presentation/runtime libraries, their tests, and the native SwiftUI `WorkmuxMenu`
+  executable. Missing/empty settings show setup guidance with no monitoring;
+  sample activity is confined to previews. CI builds a release menu-only `.app`,
+  verifies its plist/executable/architecture after zip extraction, and uploads an
+  unsigned artifact named `WorkmuxMenu-FULL_COMMIT-ARCH` for seven days. It does
+  not launch the menu or start tmux and needs no repository secrets or signing.
+  `scripts/build-macos-app.sh [OUTPUT_DIRECTORY]` reproduces this archive on a
+  Mac from a clean app/build revision; it never installs anything.
+- Get explicit approval for the branch and push scope before publishing. An
+  approved push to `ci/menu/**` triggers CI without changing the default branch;
+  newer runs cancel superseded runs on the same branch. Manual dispatch requires
+  this workflow on the default branch first; after approval, use the Actions UI
+  or `gh workflow run macos.yml --ref BRANCH`. Do not create a PR or merge as part
+  of verification.
+- In the pushed checkout, find the `macOS` run for the exact revision with
+  `gh run list --branch BRANCH --commit "$(git rev-parse HEAD)"`. Omit
+  `--workflow macos.yml`: GitHub looks up filenames on the default branch and
+  returns 404 if the workflow exists only on the opt-in branch.
+  Inspect failures with `gh run view RUN_ID --log-failed` or the Actions UI; use
+  `gh run view RUN_ID --log` for full metadata and compiler output. Fix locally
+  and publish compiler fixes only within the approved push scope.
+- In the handoff, record the tested commit, run URL, runner label and observed
+  architecture, Swift version and Xcode version from the job summary/logs, plus
+  the run conclusion. A successful run for another revision is not verification.
+  If pushing is not authorized or no successful matching run exists, mark hosted
+  CI **PENDING**. Local YAML/shell checks cannot verify Swift compilation or
+  package tests; tests on a recent runner do not verify runtime behavior on macOS 13
+  or desktop behavior such as menu bar presentation, Finder launch or sleep/wake.
 
 ### README screenshot
 

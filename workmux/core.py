@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import selectors
 import shlex
 import subprocess
 import sys
@@ -394,6 +395,64 @@ class Tmux:
                 return ""
             raise WorkmuxError(message or f"tmux command failed: {args[0]}")
         return result.stdout.rstrip("\n")
+
+    def read(self, *args: str, timeout: float = 3.0, max_output: int = 16 * 1024 * 1024) -> str:
+        """Read one command queue with bounded time and captured bytes.
+
+        Unlike discovery, a failed or missing server is always an error. Never
+        include captured payloads in diagnostics: names and options can be private.
+        """
+        startup = [] if self.start_server else ["-N"]
+        command = [TMUX_EXECUTABLE, *self.selector, *startup, "-f", os.devnull, *args]
+        deadline = time.monotonic() + timeout
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except FileNotFoundError as error:
+            raise WorkmuxError("tmux is not installed. Install tmux 3.8 or newer.") from error
+        output = bytearray()
+        diagnostics = 0
+        assert process.stdout is not None and process.stderr is not None
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, True)
+                selector.register(process.stderr, selectors.EVENT_READ, False)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise WorkmuxError("tmux read timed out.")
+                    for key, _ in selector.select(remaining):
+                        size = len(output) if key.data else diagnostics
+                        limit = max_output if key.data else 64 * 1024
+                        chunk = os.read(key.fd, min(65536, limit - size + 1))
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        if size + len(chunk) > limit:
+                            raise WorkmuxError("tmux read exceeded its output limit.")
+                        if key.data:
+                            output.extend(chunk)
+                        else:
+                            diagnostics += len(chunk)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WorkmuxError("tmux read timed out.")
+            try:
+                returncode = process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired as error:
+                raise WorkmuxError("tmux read timed out.") from error
+            if returncode:
+                raise WorkmuxError(f"Cannot read the selected tmux server (exit status {returncode}).")
+            try:
+                return output.decode("utf-8").rstrip("\n")
+            except UnicodeDecodeError as error:
+                raise WorkmuxError("tmux returned invalid UTF-8.") from error
+        finally:
+            if process.poll() is None:
+                process.kill()  # Only this read-only tmux client, never a pane process.
+            process.wait()
+            process.stdout.close()
+            process.stderr.close()
 
     def enable(self, target: str, client: str | None = None) -> "EnableResult":
         try:
