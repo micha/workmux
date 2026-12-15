@@ -356,8 +356,21 @@ def parser() -> argparse.ArgumentParser:
                                              "with --mouse); changes output only, not which panes are targeted",
         ).completer = completion.clients
 
-    agent = commands.add_parser("agent", help="Report an agent's state for sidebar window indicators")
+    agent = commands.add_parser("agent", help="Report or list agent activity")
     agents = agent.add_subparsers(dest="action", required=True)
+    agent_list = agents.add_parser(
+        "list", help="Print one read-only JSON snapshot of visible agents",
+        description="Read-only snapshot of agent rows in enabled sessions on the selected tmux server. "
+                    "No source pane, sidebar, or attached client is required; never starts a server. "
+                    "Working is visible independently; attention and finished require a pending native tmux alert. "
+                    "Clearing an alert hides a passive row or returns a verified team member to idle. "
+                    "This is a live sidebar mirror, not a persistent inbox; finished does not mean success.",
+        epilog="Writes one compact UTF-8 JSON object followed by LF (version 1, agents array), at most 4 MiB "
+               "before LF. A reachable server with no visible agents returns an empty array. "
+               "Missing server, timeout, or failed query exits nonzero with a diagnostic on stderr and no snapshot.",
+    )
+    agent_list.add_argument("--json", action="store_true", required=True,
+                            help="Required: print the machine-readable snapshot")
     state = agents.add_parser(
         "state", help="Set or clear the agent state of a content pane",
         description="Report activity metadata for the source content pane. Does not control the agent process. "
@@ -464,6 +477,11 @@ def main(argv: list[str] | None = None) -> int:
         current_tmux = os.environ.get("TMUX", "").rsplit(",", 2)
         current_socket = current_tmux[0]
         socket = tmux_socket(args.server, args.socket)
+        if args.command == "agent" and args.action == "list":
+            from .activity import agent_snapshot, encode_snapshot
+            tmux = Tmux(server=args.server or "workmux", socket=socket, start_server=False)
+            sys.stdout.buffer.write(encode_snapshot(agent_snapshot(tmux)))
+            return 0
         if args.command == "team" and args.action == "kill":
             from .teams import kill_team
             if args.server == "" or args.socket == "":

@@ -932,6 +932,46 @@ alert. The Pi extension sends the bell automatically. Each pane has one
 report; the window's indicator aggregates its agents. Optional absolute `--root`
 metadata does not change sidebar placement.
 
+### Machine-readable activity snapshot
+
+Read the visible agent rows on a tmux server without a source pane, running
+sidebar, or attached client:
+
+```sh
+workmux agent list --json
+workmux --server workmux agent list --json
+workmux --socket /path/to/tmux.sock agent list --json
+```
+
+The same server-selection rules apply as for other commands: inside tmux the
+current server is used by default; outside tmux the default is the server named
+`workmux`. This command never starts a server or changes alerts, focus, options,
+or sidebar caches.
+
+Output is one compact UTF-8 JSON object followed by LF, with `version: 1` and an
+`agents` array. Each row contains `session_id`, `session_name`, `window_id`,
+`window_index`, `window_name`, `pane_id`, `pane_index`, `title`, `state`, and
+`team_context`. Pane index, title, and context can be null; context is a
+percentage. States are `attention`, `working`, `finished`, and verified team
+`idle`. Rows follow sidebar order, preserving each linked session/window/pane
+location. IDs are scoped to the running server; names and indexes are labels.
+Control characters in names and titles are replaced with spaces; labels may
+still contain sensitive information. Output excludes process IDs, directories,
+Git data, and terminal contents.
+
+This is a live sidebar mirror, not a persistent inbox. Working is visible without
+an alert; attention and finished require a pending native tmux alert. Clearing
+that alert removes a passive row or returns a verified team member to idle.
+A prompt in a selected window can therefore go uncounted even when your terminal
+is in the background. Finished does not mean success. Unrelated native alerts
+and activity in sessions not enabled for Workmux are excluded.
+
+A reachable server with no visible agents returns `{"version":1,"agents":[]}`.
+A missing server, timeout, failed query, or snapshot larger than 4 MiB before LF
+instead exits nonzero with a diagnostic on stderr and no snapshot on stdout.
+Queries are also bounded to three seconds and 16 MiB of raw tmux output, so an
+unusually large or slow server can fail even when the public snapshot would fit.
+
 ### Terminal setup
 
 Sidebar reporting works without desktop notifications or passthrough. Desktop

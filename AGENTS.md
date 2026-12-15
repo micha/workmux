@@ -29,6 +29,10 @@
   and dispatch. Preserve native fallback behavior in non-enabled sessions.
 - `workmux/core.py`: tmux operations, sidebar/layout helpers, and internal defaults
   for the optional isolated-server workflow.
+- `workmux/activity.py`: strict read-only public agent snapshots. Join activity
+  rows to managed sessions explicitly, reuse sidebar report/team validation and
+  ordering, and select only the versioned public fields. Bound each tmux read and
+  the UTF-8 frame before writing; query failures are errors, never empty snapshots.
 - `workmux/session_prompt.py`: interactive session creation and directory completion.
 - `workmux/layouts.py`: pure geometry and portable tmux layout serialization.
 - `workmux/sidebar.py`: terminal rendering and session navigation. Keep cursor

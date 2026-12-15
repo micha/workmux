@@ -113,6 +113,16 @@ class CliHelpTests(unittest.TestCase):
         self.assertNotRegex(self.help_text(), r"[{,](?:install|uninstall)[,}]")
         self.assertNotIn("hook", self.help_text("agent"))
 
+    def test_agent_list_help_explains_read_only_snapshot_and_failure_contract(self):
+        help_text = self.help_text("agent", "list")
+        self.assert_mentions(help_text, "--json", "Required", "Read-only", "enabled sessions",
+                             "No source pane, sidebar, or attached client", "never starts a server",
+                             "pending native tmux alert", "not a persistent inbox", "finished does not mean success",
+                             "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
+                             "timeout", "nonzero", "stderr", "no snapshot")
+        self.assertNotIn("--pane", help_text)
+        self.assertNotIn("watch", self.help_text("agent"))
+
     def test_pi_reload_leaf_explains_server_wide_scope_and_acknowledgment(self):
         help_text = self.help_text("pi", "reload")
         self.assert_mentions(help_text, "/reload", "selected tmux server", "non-Workmux sessions", "draft",
