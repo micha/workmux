@@ -5,10 +5,24 @@ let package = Package(
     name: "WorkmuxMenu",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "WorkmuxActivity", targets: ["WorkmuxActivity"])
+        .library(name: "WorkmuxActivity", targets: ["WorkmuxActivity"]),
+        .executable(name: "WorkmuxMenu", targets: ["WorkmuxMenu"])
     ],
     targets: [
         .target(name: "WorkmuxActivity"),
-        .testTarget(name: "WorkmuxActivityTests", dependencies: ["WorkmuxActivity"])
+        .target(name: "WorkmuxMenuPresentation", dependencies: ["WorkmuxActivity"]),
+        .target(
+            name: "WorkmuxMenuUI",
+            dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]
+        ),
+        .executableTarget(
+            name: "WorkmuxMenu",
+            dependencies: ["WorkmuxMenuUI", "WorkmuxMenuPresentation"]
+        ),
+        .testTarget(name: "WorkmuxActivityTests", dependencies: ["WorkmuxActivity"]),
+        .testTarget(
+            name: "WorkmuxMenuPresentationTests",
+            dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]
+        )
     ]
 )

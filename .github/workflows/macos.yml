@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  activity-core:
-    name: Activity core build and tests
+  activity-menu:
+    name: Activity menu build and tests
     runs-on: macos-15
     timeout-minutes: 10
     defaults:
@@ -47,13 +47,13 @@ jobs:
             printf '```\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build the Foundation activity library
+      - name: Build the activity libraries and native menu executable
         run: |
           set -euo pipefail
           swift build --package-path macos
-          printf '\nFoundation library build passed.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '\nActivity libraries and native menu executable build passed.\n' | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Test decoding and snapshot reduction
+      - name: Test decoding, snapshot reduction and menu presentation
         run: |
           set -euo pipefail
           swift test --package-path macos

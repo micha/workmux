@@ -261,9 +261,12 @@ python3 -m pip install -e .
   login to a developer's Mac. GitHub Actions is optional development tooling.
 - The workflow uses the installed Swift/Xcode toolchain to run
   `swift build --package-path macos` and `swift test --package-path macos`.
-  The package targets macOS 13+ and currently contains only the Foundation
-  activity library and its tests. It does not build an app or start tmux, and
-  needs no repository secrets or signing.
+  The package targets macOS 13+ and includes the Foundation activity and menu
+  presentation libraries, their tests, and the native SwiftUI `WorkmuxMenu`
+  executable. Normal launch shows setup guidance with no configured sources;
+  sample activity is confined to previews. CI builds the executable but does
+  not launch the menu, bundle an app, or start tmux. It needs no repository
+  secrets or signing.
 - Get explicit approval for the branch and push scope before publishing. An
   approved push to `ci/menu/**` triggers CI without changing the default branch;
   newer runs cancel superseded runs on the same branch. Manual dispatch requires
