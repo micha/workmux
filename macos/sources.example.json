@@ -7,6 +7,14 @@
       "executable": "/absolute/path/to/workmux",
       "server": "default",
       "tmuxDirectory": "/absolute/path/to/directory-containing-tmux"
+    },
+    {
+      "id": "remote-default",
+      "label": "Remote tmux",
+      "kind": "ssh",
+      "host": "devbox",
+      "executable": "/absolute/remote/path/to/workmux",
+      "server": "default"
     }
   ]
 }

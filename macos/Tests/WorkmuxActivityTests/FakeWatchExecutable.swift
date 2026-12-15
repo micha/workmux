@@ -30,15 +30,15 @@ final class FakeWatchExecutable {
     }
 
     func command(
-        selector: LocalWatchCommand.Selector = .server("workmux"),
+        selector: ActivityWatchCommand.Selector = .server("workmux"),
         extraEnvironment: [String: String] = [:]
-    ) throws -> LocalWatchCommand {
+    ) throws -> ActivityWatchCommand {
         var environment = [
             "PATH": "/chosen GUI tools/bin:/usr/bin:/bin",
             "WM_TEST_DIRECTORY": directory.path
         ]
         environment.merge(extraEnvironment) { _, replacement in replacement }
-        return try LocalWatchCommand(
+        return try ActivityWatchCommand(
             executableURL: executableURL, selector: selector, environment: environment
         )
     }

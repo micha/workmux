@@ -50,7 +50,7 @@ final class SupervisionTestClock: @unchecked Sendable {
 }
 
 final class SupervisionTestWatch: @unchecked Sendable {
-    let command: LocalWatchCommand
+    let command: ActivityWatchCommand
     private let receive: @Sendable (ActivitySnapshot) -> Void
     private let lock = NSLock()
     private var reaped = false
@@ -58,7 +58,7 @@ final class SupervisionTestWatch: @unchecked Sendable {
     private var cancellations = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(command: LocalWatchCommand, receive: @escaping @Sendable (ActivitySnapshot) -> Void) {
+    init(command: ActivityWatchCommand, receive: @escaping @Sendable (ActivitySnapshot) -> Void) {
         self.command = command
         self.receive = receive
     }
@@ -144,7 +144,7 @@ final class SupervisionTestFactory: @unchecked Sendable {
         )
     }
 
-    private func start(_ command: LocalWatchCommand,
+    private func start(_ command: ActivityWatchCommand,
                        receive: @escaping @Sendable (ActivitySnapshot) -> Void) -> SourceWatchHandle {
         lock.lock(); defer { lock.unlock() }
         if watches.contains(where: { $0.command == command && !$0.isReaped }) { overlaps += 1 }

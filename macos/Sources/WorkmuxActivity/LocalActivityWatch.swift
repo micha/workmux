@@ -49,7 +49,7 @@ public final class LocalActivityWatch: @unchecked Sendable {
 
     /// Returns immediately; even a launch failure is an asynchronous termination.
     public static func start(
-        command: LocalWatchCommand,
+        command: ActivityWatchCommand,
         onSnapshot: @escaping @Sendable (ActivitySnapshot) -> Void
     ) -> LocalActivityWatch {
         let state = LocalWatchState(command: command, onSnapshot: onSnapshot)
@@ -89,7 +89,7 @@ public final class LocalActivityWatch: @unchecked Sendable {
 // requests. No payload, raw Error, argv, environment or path enters diagnostics.
 private final class LocalWatchState: @unchecked Sendable {
     let queue = DispatchQueue(label: "workmux.activity.local-watch", qos: .utility)
-    private let command: LocalWatchCommand
+    private let command: ActivityWatchCommand
     private let deliveryQueue = DispatchQueue(label: "workmux.activity.local-watch.delivery", qos: .utility)
     private let deliveryGate = LocalWatchDeliveryGate()
     private var onSnapshot: (@Sendable (ActivitySnapshot) -> Void)?
@@ -117,7 +117,7 @@ private final class LocalWatchState: @unchecked Sendable {
     private var killTimer: DispatchWorkItem?
     private var drainTimer: DispatchWorkItem?
 
-    init(command: LocalWatchCommand, onSnapshot: @escaping @Sendable (ActivitySnapshot) -> Void) {
+    init(command: ActivityWatchCommand, onSnapshot: @escaping @Sendable (ActivitySnapshot) -> Void) {
         self.command = command
         self.onSnapshot = onSnapshot
     }

@@ -66,7 +66,7 @@ final class LocalActivityWatchTests: XCTestCase {
     }
 
     func testMissingExecutableIsTypedLaunchFailureWithoutSnapshots() async throws {
-        let command = try LocalWatchCommand(
+        let command = try ActivityWatchCommand(
             executableURL: FileManager.default.temporaryDirectory
                 .appendingPathComponent("missing-workmux-\(UUID().uuidString)"),
             selector: .server("workmux"), environment: [:]

@@ -24,6 +24,7 @@ final class LocalSettingsStoreTests: XCTestCase {
         let source = try XCTUnwrap(fixture.store.load().sources.first)
         XCTAssertEqual(source.id, "mac")
         XCTAssertEqual(source.label, "Mac")
+        XCTAssertEqual(source.kind, .local)
         XCTAssertEqual(source.command.executableURL.path, entry["executable"])
         XCTAssertEqual(source.command.arguments, ["--server=-server ;$(literal)", "agent", "watch", "--json"])
         XCTAssertEqual(source.command.environment["PATH"], "/private/custom tools ;$/bin:" + LocalSettingsStore.guiPath)
@@ -41,6 +42,82 @@ final class LocalSettingsStoreTests: XCTestCase {
         let source = try XCTUnwrap(fixture.store.load().sources.first)
         XCTAssertEqual(source.command.arguments, ["--socket=/private/a socket ;$/tmux.sock", "agent", "watch", "--json"])
         XCTAssertEqual(source.command.environment["PATH"], LocalSettingsStore.guiPath)
+    }
+
+    func testSSHOnlyConfigurationNeedsNoLocalWorkmuxOrTmuxInstallation() throws {
+        let fixture = try SettingsFixture(environment: [
+            "HOME": "/private/test home", "PATH": "/untrusted/path",
+            "SSH_AUTH_SOCK": "/private/test agent", "TMUX": "ignored", "TMUX_PANE": "%1"
+        ])
+        let entry = [
+            "id": "vm", "label": "VM", "kind": "ssh", "host": "trusted-vm",
+            "executable": "/remote/not-installed-here/workmux", "server": "default"
+        ]
+        try fixture.write(["sources": [entry]])
+        let source = try XCTUnwrap(fixture.store.load().sources.first)
+        XCTAssertEqual(source.kind, .ssh)
+        XCTAssertEqual(source.command.executableURL.path, "/usr/bin/ssh")
+        XCTAssertEqual(Array(source.command.arguments.suffix(3)), [
+            "--", "trusted-vm", "'/remote/not-installed-here/workmux' '--server=default' 'agent' 'watch' '--json'"
+        ])
+        XCTAssertEqual(source.command.environment["PATH"], LocalSettingsStore.guiPath)
+        XCTAssertEqual(source.command.environment["HOME"], "/private/test home")
+        XCTAssertEqual(source.command.environment["SSH_AUTH_SOCK"], "/private/test agent")
+        XCTAssertNil(source.command.environment["TMUX"])
+        XCTAssertNil(source.command.environment["TMUX_PANE"])
+    }
+
+    func testMixedSourcesPreserveOrderAndQuoteRemotePathsWithoutChangingLocalArguments() throws {
+        let fixture = try SettingsFixture()
+        let remote = [
+            "id": "vm", "label": "VM", "kind": "ssh", "host": "trusted-vm",
+            "executable": "/remote/tools 'quoted' ;$/workmux", "socket": "/run/a socket ;$.sock"
+        ]
+        try fixture.write(["sources": [fixture.entry, remote]])
+        let sources = try fixture.store.load().sources
+        XCTAssertEqual(sources.map(\.id), ["mac", "vm"])
+        XCTAssertEqual(sources.map(\.kind), [.local, .ssh])
+        XCTAssertEqual(sources[0].command.arguments, ["--server=default", "agent", "watch", "--json"])
+        XCTAssertEqual(sources[1].command.arguments.last,
+            "'/remote/tools '\\''quoted'\\'' ;$/workmux' '--socket=/run/a socket ;$.sock' 'agent' 'watch' '--json'")
+    }
+
+    func testRejectsInvalidSSHSettingsAndCrossKindFieldsWithoutReturningLocalPrefix() throws {
+        let fixture = try SettingsFixture()
+        let remote = [
+            "id": "vm", "label": "VM", "kind": "ssh", "host": "trusted-vm",
+            "executable": "/remote/bin/workmux", "server": "default"
+        ]
+        let mutations: [(inout [String: String]) -> Void] = [
+            { $0.removeValue(forKey: "host") },
+            { $0["host"] = "-Fmalicious" },
+            { $0["host"] = "user@host" },
+            { $0["host"] = "host:22" },
+            { $0["host"] = "host extra" },
+            { $0["host"] = "ssh://host" },
+            { $0["host"] = "host;command" },
+            { $0["host"] = "host\nother" },
+            { $0["host"] = "höst" },
+            { $0["host"] = "" },
+            { $0["kind"] = "local" },
+            { $0["kind"] = "other" },
+            { $0["executable"] = "workmux" },
+            { $0["executable"] = "~/bin/workmux" },
+            { $0["executable"] = "/remote/work\u{0000}mux" },
+            { $0.removeValue(forKey: "server") },
+            { $0["socket"] = "/run/tmux.sock" },
+            { $0.removeValue(forKey: "server"); $0["socket"] = "relative/socket" },
+            { $0["server"] = "default\nother" },
+            { $0["tmuxDirectory"] = "/remote/bin" }
+        ]
+        for mutate in mutations {
+            var invalid = remote
+            mutate(&invalid)
+            try fixture.write(["sources": [fixture.entry, invalid]])
+            XCTAssertThrowsError(try fixture.store.load()) {
+                XCTAssertEqual($0 as? LocalSettingsError, .invalidSource)
+            }
+        }
     }
 
     func testRejectsDuplicateIDsAndLabels() throws {
@@ -88,11 +165,17 @@ final class LocalSettingsStoreTests: XCTestCase {
         let fixture = try SettingsFixture()
         var nullSelector: [String: Any] = fixture.entry.reduce(into: [:]) { $0[$1.key] = $1.value }
         nullSelector["server"] = NSNull()
+        let nullHost: [String: Any] = [
+            "id": "vm", "label": "VM", "kind": "ssh", "host": NSNull(),
+            "executable": "/remote/bin/workmux", "server": "default"
+        ]
         let documents: [Any] = [
             [], ["sources": NSNull()], ["sources": [], "typo": true],
             ["sources": [["id": "x"]]],
             ["sources": [fixture.entry.merging(["typo": "value"]) { _, new in new }]],
-            ["sources": [nullSelector]]
+            ["sources": [nullSelector]], ["sources": [nullHost]],
+            ["sources": [fixture.entry.merging(["command": "arbitrary command"]) { _, new in new }]],
+            ["sources": [fixture.entry.merging(["sshOptions": "-oStrictHostKeyChecking=no"]) { _, new in new }]]
         ]
         for document in documents {
             try fixture.write(document)

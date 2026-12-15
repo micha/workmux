@@ -3,7 +3,7 @@ import WorkmuxActivity
 import WorkmuxMenuPresentation
 
 /// A transport owns cleanup; supervision only replaces it after cleanup returns.
-/// M8 can supply a fixed SSH command through this same bounded watcher boundary.
+/// Local and fixed SSH commands share this same bounded watcher boundary.
 struct SourceWatchHandle: Sendable {
     let waitForTermination: @Sendable () async -> Void
     let cancelAndReap: @Sendable () async -> Void
@@ -13,7 +13,7 @@ struct SourceSupervisionRuntime: Sendable {
     let now: @Sendable () -> Duration
     let sleepUntil: @Sendable (Duration) async throws -> Void
     let jitter: @Sendable () -> Double
-    let startWatch: @Sendable (LocalWatchCommand, @escaping @Sendable (ActivitySnapshot) -> Void) -> SourceWatchHandle
+    let startWatch: @Sendable (ActivityWatchCommand, @escaping @Sendable (ActivitySnapshot) -> Void) -> SourceWatchHandle
 
     static func continuous() -> Self {
         let clock = ContinuousClock()

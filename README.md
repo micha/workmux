@@ -992,11 +992,12 @@ snapshot would fit.
 
 ### Optional macOS menu bar
 
-The native, menu-only app can monitor explicitly configured local servers without
-attaching a terminal. It starts no monitoring until you add sources. See the
-[macOS app guide](macos/README.md) for a reviewed build, settings, reload and
-current limitations. Development archives are unsigned; SSH and automatic
-recovery are not available yet.
+The native, menu-only app can monitor explicitly configured local servers and
+trusted hosts over SSH without attaching a terminal. It starts no monitoring
+until you add sources and retries unavailable sources independently. SSH-only
+monitoring needs neither Workmux nor tmux on the Mac. See the
+[macOS app guide](macos/README.md) for a reviewed build, settings, remote setup
+and current limitations. Development archives are unsigned.
 
 ### Terminal setup
 

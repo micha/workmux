@@ -17,7 +17,7 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
         case .unreadable: return "Settings could not be read. The active configuration was kept."
         case .tooLarge: return "Settings exceed the 1 MiB limit. The active configuration was kept."
         case .invalidFormat: return "Settings must be a JSON object with a sources array and supported fields only. The active configuration was kept."
-        case .invalidSource: return "Each local source needs an ID, label, absolute executable, and exactly one server or absolute socket selector. Check tmuxDirectory too. The active configuration was kept."
+        case .invalidSource: return "Each source needs an ID, label, supported kind, absolute executable, and exactly one server or absolute socket selector. SSH needs a trusted host alias; tmuxDirectory is local-only. The active configuration was kept."
         case .duplicateID: return "Source IDs must be unique. The active configuration was kept."
         case .duplicateLabel: return "Source labels must be unique. The active configuration was kept."
         case .tooManySources: return "Settings allow at most 64 sources. The active configuration was kept."
@@ -26,14 +26,21 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
     }
 }
 
+public enum SourceKind: String, Equatable, Sendable {
+    case local
+    case ssh
+}
+
 public struct LocalSource: Equatable, Sendable {
     public let id: String
     public let label: String
-    public let command: LocalWatchCommand
+    public let kind: SourceKind
+    public let command: ActivityWatchCommand
 
-    public init(id: String, label: String, command: LocalWatchCommand) {
+    public init(id: String, label: String, kind: SourceKind = .local, command: ActivityWatchCommand) {
         self.id = id
         self.label = label
+        self.kind = kind
         self.command = command
     }
 }
@@ -46,8 +53,8 @@ public struct LocalSourceConfiguration: Equatable, Sendable {
     }
 }
 
-/// Explicit local-only settings. Loading never writes, discovers servers or
-/// changes the active configuration; the controller commits only a full result.
+/// Explicit local and trusted-SSH sources. Loading never writes, discovers hosts
+/// or servers, or changes the active configuration; only a full result commits.
 public struct LocalSettingsStore: Sendable {
     public static let maximumBytes = 1024 * 1024
     public static let maximumSources = 64
@@ -111,8 +118,8 @@ public struct LocalSettingsStore: Sendable {
         var labels = Set<String>()
         var sources: [LocalSource] = []
         for entry in document.sources {
-            guard validLabel(entry.id), validLabel(entry.label), entry.kind == "local",
-                  absolutePath(entry.executable),
+            guard validLabel(entry.id), validLabel(entry.label),
+                  let kind = SourceKind(rawValue: entry.kind), absolutePath(entry.executable),
                   (entry.server != nil) != (entry.socket != nil) else {
                 throw LocalSettingsError.invalidSource
             }
@@ -122,9 +129,17 @@ public struct LocalSettingsStore: Sendable {
             if let socket = entry.socket, !absolutePath(socket) {
                 throw LocalSettingsError.invalidSource
             }
-            if let directory = entry.tmuxDirectory,
-               !absolutePath(directory) || directory.contains(":") {
-                throw LocalSettingsError.invalidSource
+            switch kind {
+            case .local:
+                guard entry.host == nil else { throw LocalSettingsError.invalidSource }
+                if let directory = entry.tmuxDirectory,
+                   !absolutePath(directory) || directory.contains(":") {
+                    throw LocalSettingsError.invalidSource
+                }
+            case .ssh:
+                guard entry.host != nil, entry.tmuxDirectory == nil else {
+                    throw LocalSettingsError.invalidSource
+                }
             }
             guard ids.insert(entry.id).inserted else { throw LocalSettingsError.duplicateID }
             guard labels.insert(entry.label).inserted else { throw LocalSettingsError.duplicateLabel }
@@ -133,19 +148,27 @@ public struct LocalSettingsStore: Sendable {
             // Do not let a Finder/terminal launch select an implicit tmux server.
             childEnvironment.removeValue(forKey: "TMUX")
             childEnvironment.removeValue(forKey: "TMUX_PANE")
-            let selector: LocalWatchCommand.Selector
+            let selector: ActivityWatchCommand.Selector
             if let server = entry.server { selector = .server(server) }
             else { selector = .socket(entry.socket!) }
-            let command: LocalWatchCommand
+            let command: ActivityWatchCommand
             do {
-                command = try LocalWatchCommand(
-                    executableURL: URL(fileURLWithPath: entry.executable),
-                    selector: selector, environment: childEnvironment
-                )
+                switch kind {
+                case .local:
+                    command = try ActivityWatchCommand(
+                        executableURL: URL(fileURLWithPath: entry.executable),
+                        selector: selector, environment: childEnvironment
+                    )
+                case .ssh:
+                    command = try ActivityWatchCommand(
+                        sshHost: entry.host!, remoteExecutable: entry.executable,
+                        selector: selector, environment: childEnvironment
+                    )
+                }
             } catch {
                 throw LocalSettingsError.invalidSource
             }
-            sources.append(LocalSource(id: entry.id, label: entry.label, command: command))
+            sources.append(LocalSource(id: entry.id, label: entry.label, kind: kind, command: command))
         }
         return LocalSourceConfiguration(sources: sources)
     }
@@ -199,10 +222,11 @@ private struct SourceEntry: Decodable {
     let server: String?
     let socket: String?
     let tmuxDirectory: String?
+    let host: String?
 
     init(from decoder: Decoder) throws {
         try requireKeys(decoder, allowed: [
-            "id", "label", "kind", "executable", "server", "socket", "tmuxDirectory"
+            "id", "label", "kind", "executable", "server", "socket", "tmuxDirectory", "host"
         ])
         let container = try decoder.container(keyedBy: Key.self)
         id = try container.decode(String.self, forKey: Key("id"))
@@ -224,6 +248,11 @@ private struct SourceEntry: Decodable {
             tmuxDirectory = try container.decode(String.self, forKey: Key("tmuxDirectory"))
         } else {
             tmuxDirectory = nil
+        }
+        if container.contains(Key("host")) {
+            host = try container.decode(String.self, forKey: Key("host"))
+        } else {
+            host = nil
         }
     }
 }
