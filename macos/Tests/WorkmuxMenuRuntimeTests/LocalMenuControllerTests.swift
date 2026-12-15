@@ -31,6 +31,34 @@ final class LocalMenuControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeAlertOnlyStreamUpdatesAndClearsWithoutAddingAgentCounts() async throws {
+        let harness = try RuntimeTestHarness()
+        let clear = harness.quote(harness.file("clear-alert").path)
+        let child = try harness.watcher("native-alert", body:
+            RuntimeTestHarness.emit(try runtimeFixture("native-alert-only"))
+            + "while [ ! -e " + clear + " ]; do /bin/sleep 0.01; done\n"
+            + RuntimeTestHarness.emit(try runtimeFixture("empty")) + "exec /bin/sleep 30")
+        try harness.writeSources([harness.source("native-alert", executable: child)])
+        let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL))
+        await controller.reload()
+        let ready = await eventually { controller.presentation.hasNativeAlerts }
+        if ready {
+            XCTAssertEqual(controller.presentation.menuBarSystemImages, ["rectangle.3.group", "triangle.fill"])
+            XCTAssertEqual(controller.presentation.counts, ActivityCounts())
+            XCTAssertEqual(controller.presentation.sources[0].sessions, [])
+            XCTAssertEqual(controller.presentation.state, .active)
+            XCTAssertTrue(controller.presentation.accessibilityLabel.contains("Native window alerts present"))
+        }
+        try Data().write(to: harness.file("clear-alert"))
+        _ = await eventually { controller.presentation.state == .empty }
+        XCTAssertFalse(controller.presentation.hasNativeAlerts)
+        XCTAssertEqual(controller.presentation.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertEqual(try harness.launches("native-alert").count, 1)
+        await controller.shutdown()
+        try harness.assertReaped("native-alert")
+    }
+
+    @MainActor
     func testIdenticalPaneIDsOnTwoConfiguredSourcesCountIndependently() async throws {
         let harness = try RuntimeTestHarness()
         let body = RuntimeTestHarness.emit(try runtimeFixture("multiple-linked")) + "exec /bin/sleep 30"

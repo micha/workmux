@@ -62,16 +62,20 @@ class AgentListIntegrationTests(unittest.TestCase):
                                "agent", "list", "--json"], cwd=self.path,
                               env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8)
 
-    def rows(self, selector=None, *, environment=None):
+    def snapshot(self, selector=None, *, environment=None):
         result = self.cli(selector, environment=environment)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.stdout.count(b"\n"), 1)
         self.assertTrue(result.stdout.endswith(b"\n"))
         snapshot = json.loads(result.stdout.decode("utf-8"))
-        self.assertEqual(set(snapshot), {"version", "agents"})
+        self.assertEqual(set(snapshot), {"version", "has_native_alerts", "agents"})
         self.assertEqual(snapshot["version"], 1)
-        return snapshot["agents"]
+        self.assertIsInstance(snapshot["has_native_alerts"], bool)
+        return snapshot
+
+    def rows(self, selector=None, *, environment=None):
+        return self.snapshot(selector, environment=environment)["agents"]
 
     def observable_state(self):
         commands = ["show-options", "-s", ";", "show-options", "-g", ";",
@@ -146,6 +150,18 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.tmux.run("select-window", "-t", current)
         self.assertEqual([row["pane_id"] for row in self.rows()], [working])
 
+    def test_native_alert_only_snapshot_clears_without_agent_rows_or_read_side_effects(self):
+        session, current, _ = self.session()
+        self.tmux.run("set-option", "-g", "monitor-bell", "on")
+        native = self.tmux.run("new-window", "-d", "-t", session, "-P", "-F", "#{window_id}",
+                               "sleep .1; printf '\\a'; exec sleep 120")
+        eventually(lambda: "!" in self.tmux.run("display-message", "-p", "-t", native, "#{window_flags}"))
+        before = self.observable_state()
+        self.assertEqual(self.snapshot(), {"version": 1, "has_native_alerts": True, "agents": []})
+        self.assertEqual(self.observable_state(), before)
+        self.tmux.run("select-window", "-t", native, ";", "select-window", "-t", current)
+        self.assertEqual(self.snapshot(), {"version": 1, "has_native_alerts": False, "agents": []})
+
     def test_verified_idle_team_context_requires_live_matching_registration(self):
         launch = "a" * 32
         _, window, first = self.session(command="exec sleep 120 # " + launch)
@@ -188,7 +204,7 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.report(pane)
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b'{"version":1,"agents":[]}\n')
+        self.assertEqual(result.stdout, b'{"version":1,"has_native_alerts":false,"agents":[]}\n')
         missing = self.path / "missing socket;$"
         result = self.cli(["--socket", str(missing)])
         self.assertNotEqual(result.returncode, 0)

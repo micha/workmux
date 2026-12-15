@@ -7,6 +7,10 @@ final class SnapshotDecoderTests: XCTestCase {
         let empty = try SnapshotDecoder.decode(fixtureData("empty"))
         XCTAssertEqual(empty.version, 1)
         XCTAssertTrue(empty.agents.isEmpty)
+        XCTAssertFalse(empty.hasNativeAlerts)
+        let nativeAlerts = try SnapshotDecoder.decode(fixtureData("native-alert-only"))
+        XCTAssertTrue(nativeAlerts.hasNativeAlerts)
+        XCTAssertTrue(nativeAlerts.agents.isEmpty)
 
         let linked = try SnapshotDecoder.decode(fixtureData("multiple-linked"))
         XCTAssertEqual(linked.agents.count, 8)
@@ -58,7 +62,7 @@ final class SnapshotDecoderTests: XCTestCase {
 
     func testRequiredFieldsIncludingNullableFieldsMustBePresent() throws {
         let example = try exampleObject()
-        for key in ["version", "agents"] {
+        for key in ["version", "agents", "has_native_alerts"] {
             var object = example
             object.removeValue(forKey: key)
             assertRejected(try encode(object), as: .invalidSnapshot)
@@ -91,11 +95,28 @@ final class SnapshotDecoderTests: XCTestCase {
             object["agents"] = rows
             assertRejected(try encode(object), as: .invalidSnapshot)
         }
-        for key in ["version", "agents"] {
+        for key in ["version", "agents", "has_native_alerts"] {
             var object = try exampleObject()
             object[key] = NSNull()
             assertRejected(try encode(object), as: .invalidSnapshot)
         }
+    }
+
+    func testNativeAlertPresenceRequiresABooleanAndReplacesAtomically() throws {
+        for value in [0, 1, "true", [], NSNull()] as [Any] {
+            var object = try exampleObject()
+            object["has_native_alerts"] = value
+            assertRejected(try encode(object), as: .invalidSnapshot)
+        }
+        var object = try exampleObject()
+        object["has_native_alerts"] = true
+        let active = try SnapshotDecoder.decode(encode(object))
+        object["has_native_alerts"] = false
+        let cleared = try SnapshotDecoder.decode(encode(object))
+        XCTAssertTrue(active.hasNativeAlerts)
+        XCTAssertFalse(cleared.hasNativeAlerts)
+        XCTAssertEqual(active.agents, cleared.agents)
+        XCTAssertNotEqual(active, cleared)
     }
 
     func testUnsupportedVersionsAndDuplicateLocationsAreRejected() throws {

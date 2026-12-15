@@ -364,7 +364,8 @@ def parser() -> argparse.ArgumentParser:
         "No source pane, sidebar, or attached client is required; never starts a server. "
         "Working is visible independently; attention and finished require a pending native tmux alert. "
         "Clearing an alert hides a passive row or returns a verified team member to idle. "
-        "This is a live sidebar mirror, not a persistent inbox; finished does not mean success."
+        "This is a live sidebar mirror, not a persistent inbox; finished does not mean success. "
+        "Unclassified native window alerts are reported separately, never as agents."
     )
     for action, summary, framing in (
         ("list", "Print one read-only JSON snapshot of visible agents", "Writes one compact"),
@@ -372,8 +373,9 @@ def parser() -> argparse.ArgumentParser:
     ):
         stream = agents.add_parser(
             action, help=summary, description=activity_description,
-            epilog=f"{framing} UTF-8 JSON object followed by LF (version 1, agents array), at most 4 MiB "
-                   "before LF. A reachable server with no visible agents returns an empty array. "
+            epilog=f"{framing} UTF-8 JSON object followed by LF (version 1, required has_native_alerts boolean "
+                   "and agents array), at most 4 MiB before LF. A reachable server with no visible agents "
+                   "returns an empty array; the native alert flag remains independent. "
                    "Missing server, timeout, or failed query exits nonzero with a diagnostic on stderr and no "
                    "snapshot for the failed sample. " + (
                        "Samples immediately and about once a second, emitting only changes (including empty) "

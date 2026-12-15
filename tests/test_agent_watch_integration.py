@@ -87,7 +87,7 @@ class WatchProcessTests(WatchProcessMixin, unittest.TestCase):
     def test_real_pipe_backpressure_times_out_without_traceback_or_full_frame(self):
         process = self.launch(self.python_cli(
             "import workmux.activity_watch as watch; "
-            "watch.agent_snapshot = lambda _: {'version': 1, 'agents': [{'title': 'x' * (2 * 1024 * 1024)}]}"))
+            "watch.agent_snapshot = lambda _: {'version': 1, 'has_native_alerts': False, 'agents': [{'title': 'x' * (2 * 1024 * 1024)}]}"))
         started = time.monotonic()
         # Do not drain stdout until the watcher has exited.
         process.wait(timeout=6)
@@ -105,7 +105,7 @@ class WatchProcessTests(WatchProcessMixin, unittest.TestCase):
             with self.subTest(signum=signum):
                 process = self.launch(self.python_cli(
                     "import workmux.activity_watch as watch; "
-                    "watch.agent_snapshot = lambda _: {'version': 1, 'agents': [{'title': 'x' * (2 * 1024 * 1024)}]}"))
+                    "watch.agent_snapshot = lambda _: {'version': 1, 'has_native_alerts': False, 'agents': [{'title': 'x' * (2 * 1024 * 1024)}]}"))
                 ready, _, _ = select.select([process.stdout], [], [], 4)
                 self.assertTrue(ready)
                 self.assertTrue(os.read(process.stdout.fileno(), 1))
@@ -170,7 +170,7 @@ class AgentWatchIntegrationTests(WatchProcessMixin, unittest.TestCase):
         changed = json.loads(self.frame(process))
         self.assertEqual(changed["agents"][0]["title"], "renamed café '$; x")
         self.tmux.run("set-option", "-pu", "-t", pane, "@workmux-agent")
-        self.assertEqual(self.frame(process), b'{"version":1,"agents":[]}\n')
+        self.assertEqual(self.frame(process), b'{"version":1,"has_native_alerts":false,"agents":[]}\n')
         self.tmux.run("kill-server")
         process.wait(timeout=5)
         self.assertEqual(process.returncode, 1)
@@ -185,7 +185,7 @@ class AgentWatchIntegrationTests(WatchProcessMixin, unittest.TestCase):
             with self.subTest(after_first=after_first):
                 process = self.watch()
                 if after_first:
-                    self.assertEqual(self.frame(process), b'{"version":1,"agents":[]}\n')
+                    self.assertEqual(self.frame(process), b'{"version":1,"has_native_alerts":false,"agents":[]}\n')
                 process.stdout.close()
                 self.assert_quiet_exit(process, 0, timeout=3)
 

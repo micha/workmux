@@ -137,6 +137,7 @@ final class ActivityReducerTests: XCTestCase {
             row["state"] = state.rawValue
             return row
         }
-        return try SnapshotDecoder.decode(JSONSerialization.data(withJSONObject: ["version": 1, "agents": rows]))
+        return try SnapshotDecoder.decode(JSONSerialization.data(withJSONObject: [
+            "version": 1, "has_native_alerts": false, "agents": rows]))
     }
 }

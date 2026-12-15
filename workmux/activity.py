@@ -36,11 +36,15 @@ def agent_snapshot(tmux: Tmux) -> dict:
     for window in windows:
         children.setdefault(window.session, []).append(window)
     agents = []
+    has_native_alerts = False
     seen = set()
     # Sessions, windows and agents follow the sidebar's existing ordering. The
     # explicit join is essential: the activity parser also sees unmanaged panes.
     for session in managed:
         for window in children.get(session.id, ()):
+            # The sidebar renders an amber/yellow triangle for unclassified
+            # native alerts, including alongside otherwise idle team members.
+            has_native_alerts |= window.state == "alert"
             for agent in window.agents:
                 location = (session.id, window.id, agent.pane)
                 if location in seen:
@@ -58,7 +62,7 @@ def agent_snapshot(tmux: Tmux) -> dict:
                     "state": agent.state,
                     "team_context": agent.team_context,
                 })
-    return {"version": 1, "agents": agents}
+    return {"version": 1, "has_native_alerts": has_native_alerts, "agents": agents}
 
 
 def encode_snapshot(snapshot: dict) -> bytes:

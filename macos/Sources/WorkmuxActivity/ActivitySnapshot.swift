@@ -115,8 +115,10 @@ public struct ActivityAgent: Decodable, Equatable, Sendable {
 public struct ActivitySnapshot: Decodable, Equatable, Sendable {
     public let version: Int
     public let agents: [ActivityAgent]
+    /// Visible native-alert window triangles, separate from agent states/counts.
+    public let hasNativeAlerts: Bool
 
-    public init(agents: [ActivityAgent]) throws {
+    public init(agents: [ActivityAgent], hasNativeAlerts: Bool = false) throws {
         var locations = Set<ActivityLocation>()
         for agent in agents {
             guard locations.insert(agent.location).inserted else {
@@ -125,11 +127,13 @@ public struct ActivitySnapshot: Decodable, Equatable, Sendable {
         }
         self.version = 1
         self.agents = agents
+        self.hasNativeAlerts = hasNativeAlerts
     }
 
     private enum CodingKeys: String, CodingKey {
         case version
         case agents
+        case hasNativeAlerts = "has_native_alerts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -138,6 +142,8 @@ public struct ActivitySnapshot: Decodable, Equatable, Sendable {
         guard version == 1 else {
             throw SnapshotError.unsupportedVersion(version)
         }
-        try self.init(agents: fields.decode([ActivityAgent].self, forKey: .agents))
+        try self.init(
+            agents: fields.decode([ActivityAgent].self, forKey: .agents),
+            hasNativeAlerts: fields.decode(Bool.self, forKey: .hasNativeAlerts))
     }
 }

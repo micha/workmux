@@ -18,12 +18,178 @@ final class MenuPresentationTests: XCTestCase {
         XCTAssertEqual(empty.summary, "No visible agents.")
     }
 
+    func testMenuBarImagesAreBinaryIndependentAndInFixedOrder() throws {
+        let cases: [(Int, Int, Int, [String])] = [
+            (0, 0, 0, ["rectangle.3.group"]),
+            (0, 1, 0, ["rectangle.3.group", "heart.fill"]),
+            (1, 0, 0, ["rectangle.3.group", "triangle.fill"]),
+            (0, 0, 1, ["rectangle.3.group", "checkmark"]),
+            (1, 1, 0, ["rectangle.3.group", "heart.fill", "triangle.fill"]),
+            (0, 1, 1, ["rectangle.3.group", "heart.fill", "checkmark"]),
+            (1, 0, 1, ["rectangle.3.group", "triangle.fill", "checkmark"]),
+            (1, 1, 1, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        ]
+        for (attention, working, finished, images) in cases {
+            for multiplicity in [1, 8] {
+                // Snapshot order deliberately differs from label order.
+                let states = Array(repeating: ActivityState.attention, count: attention * multiplicity)
+                    + Array(repeating: ActivityState.finished, count: finished * multiplicity)
+                    + Array(repeating: ActivityState.working, count: working * multiplicity)
+                let menu = MenuPresentation(sources: [try source(states: states)])
+                XCTAssertEqual(menu.menuBarSystemImages, images)
+                XCTAssertEqual(menu.menuBarUnknownText, "")
+                XCTAssertEqual(menu.counts, ActivityCounts(
+                    attention: attention * multiplicity, working: working * multiplicity,
+                    finished: finished * multiplicity))
+                XCTAssertEqual(menu.menuBarText,
+                               "⚠ \(attention * multiplicity)  ♥ \(working * multiplicity)  ✓ \(finished * multiplicity)")
+                XCTAssertTrue(menu.accessibilityLabel.contains("\(working * multiplicity) working"))
+                XCTAssertTrue(menu.accessibilityLabel.contains("\(finished * multiplicity) finished"))
+            }
+        }
+    }
+
+    func testNativeAlertsShareOneTriangleWithAttentionWithoutBecomingAgents() throws {
+        let cases: [(Int, Int, Int, [String])] = [
+            (0, 0, 0, ["rectangle.3.group", "triangle.fill"]),
+            (1, 0, 0, ["rectangle.3.group", "triangle.fill"]),
+            (0, 1, 0, ["rectangle.3.group", "heart.fill", "triangle.fill"]),
+            (0, 0, 1, ["rectangle.3.group", "triangle.fill", "checkmark"]),
+            (1, 1, 0, ["rectangle.3.group", "heart.fill", "triangle.fill"]),
+            (1, 0, 1, ["rectangle.3.group", "triangle.fill", "checkmark"]),
+            (0, 1, 1, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"]),
+            (1, 1, 1, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        ]
+        for (attention, working, finished, images) in cases {
+            for multiplicity in [1, 8] {
+                let states = Array(repeating: ActivityState.attention, count: attention * multiplicity)
+                    + Array(repeating: ActivityState.finished, count: finished * multiplicity)
+                    + Array(repeating: ActivityState.working, count: working * multiplicity)
+                let menu = MenuPresentation(sources: [
+                    try source(states: states, hasNativeAlerts: true),
+                    try source(id: "another-alert", states: [], hasNativeAlerts: true)
+                ])
+                XCTAssertEqual(menu.menuBarSystemImages, images)
+                XCTAssertEqual(menu.counts, ActivityCounts(
+                    attention: attention * multiplicity, working: working * multiplicity,
+                    finished: finished * multiplicity))
+                XCTAssertEqual(menu.menuBarText,
+                               "⚠ \(attention * multiplicity)  ♥ \(working * multiplicity)  ✓ \(finished * multiplicity)")
+                XCTAssertTrue(menu.accessibilityLabel.contains("Native window alerts present"))
+                XCTAssertTrue(menu.accessibilityLabel.contains("\(working * multiplicity) working"))
+                XCTAssertEqual(menu.state, .active)
+            }
+        }
+    }
+
+    func testNativeOnlyAndIdleTeamAlertsClearOnReplacementAndFailure() throws {
+        let native = try source(fixture: "native-alert-only")
+        var menu = MenuPresentation(sources: [native])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "triangle.fill"])
+        XCTAssertEqual(menu.counts.total, 0)
+        XCTAssertTrue(menu.sources[0].sessions.isEmpty)
+        XCTAssertTrue(menu.hasNativeAlerts)
+        XCTAssertEqual(menu.summary, "Live activity.")
+        XCTAssertTrue(menu.accessibilityLabel.contains("0 agents need attention"))
+        XCTAssertTrue(menu.accessibilityLabel.contains("Native window alerts present"))
+
+        menu = MenuPresentation(sources: [try source(states: [.idle], teamContext: 75, hasNativeAlerts: true)])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "triangle.fill"])
+        XCTAssertEqual(menu.counts.total, 0)
+        XCTAssertEqual(menu.sources[0].sessions.flatMap(\.rows).count, 1)
+        XCTAssertEqual(menu.state, .active)
+
+        menu = MenuPresentation(sources: [try source(fixture: "empty")])
+        XCTAssertFalse(menu.hasNativeAlerts)
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertFalse(menu.accessibilityLabel.contains("Native window alerts present"))
+        XCTAssertEqual(menu.state, .empty)
+
+        menu = MenuPresentation(sources: [native, MenuSource(id: "other", label: "Other", state: .offline)])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "triangle.fill"])
+        XCTAssertEqual(menu.menuBarUnknownText, "? 1")
+        XCTAssertEqual(menu.state, .partiallyUnavailable)
+        menu = MenuPresentation(sources: [MenuSource(id: native.id, label: native.label, state: .offline)])
+        XCTAssertFalse(menu.hasNativeAlerts)
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertEqual(menu.menuBarUnknownText, "? 1")
+        XCTAssertEqual(menu.state, .offline)
+    }
+
+    func testMenuBarKeepsOnlyAppIconForUnconfiguredEmptyAndIdleStates() throws {
+        let idle = try source(states: [.idle], teamContext: 75)
+        for menu in [
+            MenuPresentation(),
+            MenuPresentation(sources: [try source(fixture: "empty")]),
+            MenuPresentation(sources: [idle])
+        ] {
+            XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+            XCTAssertEqual(menu.menuBarUnknownText, "")
+        }
+        XCTAssertEqual(idle.counts.total, 0)
+        XCTAssertEqual(idle.sessions.flatMap(\.rows).count, 1)
+        XCTAssertEqual(MenuRowPresentation(row: idle.sessions[0].rows[0]).contextTone, .red)
+    }
+
+    func testMenuBarUnknownMarkerIsSeparateFromBinaryActivityImages() throws {
+        let unknown = [
+            MenuSource(id: "offline", label: "Offline host", state: .offline),
+            MenuSource(id: "connecting", label: "Connecting host", state: .connecting)
+        ]
+        let menu = MenuPresentation(sources: [try source(states: [.attention, .finished, .working])] + unknown)
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        XCTAssertEqual(menu.menuBarUnknownText, "? 2")
+        XCTAssertEqual(menu.menuBarText, "⚠ 1  ♥ 1  ✓ 1  ? 2")
+        XCTAssertTrue(menu.accessibilityLabel.contains("2 sources have unknown counts"))
+        XCTAssertEqual(menu.state, .partiallyUnavailable)
+
+        let unavailable = MenuPresentation(sources: unknown)
+        XCTAssertEqual(unavailable.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertEqual(unavailable.menuBarUnknownText, "? 2")
+        XCTAssertEqual(unavailable.menuBarText, "Workmux  ? 2")
+        XCTAssertEqual(unavailable.state, .connecting)
+    }
+
+    func testMenuBarImagesClearOnZeroReplacementAndSourceFailure() throws {
+        let live = try source(states: [.working, .attention, .finished])
+        var menu = MenuPresentation(sources: [live])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        menu = MenuPresentation(sources: [try source(states: [])])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertEqual(menu.menuBarUnknownText, "")
+        XCTAssertEqual(menu.counts.total, 0)
+        XCTAssertEqual(menu.state, .empty)
+
+        menu = MenuPresentation(sources: [live])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        menu = MenuPresentation(sources: [MenuSource(id: live.id, label: live.label, state: .offline)])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+        XCTAssertEqual(menu.menuBarUnknownText, "? 1")
+        XCTAssertEqual(menu.counts.total, 0)
+        XCTAssertEqual(menu.sources[0].sessions, [])
+        XCTAssertEqual(menu.state, .offline)
+    }
+
+    func testMenuBarAggregatesCategoriesAcrossSourcesWithoutRepeatingImages() throws {
+        let menu = MenuPresentation(sources: [
+            try source(id: "attention", states: [.attention, .attention]),
+            try source(id: "finished", states: [.finished, .finished, .finished, .finished]),
+            try source(id: "working", states: [.working, .working, .working])
+        ])
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
+        XCTAssertEqual(menu.menuBarUnknownText, "")
+        XCTAssertEqual(menu.counts, ActivityCounts(attention: 2, working: 3, finished: 4))
+        XCTAssertEqual(menu.menuBarText, "⚠ 2  ♥ 3  ✓ 4")
+        XCTAssertTrue(menu.accessibilityLabel.contains("2 agents need attention, 3 working, 4 finished"))
+    }
+
     func testCountLabelsUseUniqueLivePanesNotLinkedLocations() throws {
         let menu = MenuPresentation(sources: [try source(fixture: "multiple-linked")])
         XCTAssertEqual(menu.sources[0].sessions.flatMap(\.rows).count, 8)
         XCTAssertEqual(menu.counts, ActivityCounts(attention: 1, working: 1, finished: 1))
         XCTAssertEqual(menu.state, .active)
         XCTAssertEqual(menu.menuBarText, "⚠ 1  ♥ 1  ✓ 1")
+        XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group", "heart.fill", "triangle.fill", "checkmark"])
         XCTAssertEqual(menu.accessibilityLabel, "Workmux. 1 agent needs attention, 1 working, 1 finished. Live agent activity.")
     }
 
@@ -44,6 +210,8 @@ final class MenuPresentationTests: XCTestCase {
             XCTAssertEqual(menu.counts, ActivityCounts())
             XCTAssertEqual(menu.unknownSourceCount, 1)
             XCTAssertEqual(menu.menuBarText, "Workmux  ? 1")
+            XCTAssertEqual(menu.menuBarSystemImages, ["rectangle.3.group"])
+            XCTAssertEqual(menu.menuBarUnknownText, "? 1")
             XCTAssertFalse(menu.menuBarText.contains("✓ 0"))
             XCTAssertTrue(menu.accessibilityLabel.hasPrefix("Workmux. 1 source has unknown counts."))
             XCTAssertTrue(menu.accessibilityLabel.contains(menu.summary))
@@ -233,6 +401,21 @@ final class MenuPresentationTests: XCTestCase {
     private func source(id: String = "local", label: String = "Mac", fixture name: String) throws -> MenuSource {
         let activity = SourceActivity(id: connection(id), snapshot: try fixture(name))
         return MenuSource(id: id, label: label, state: .live(activity))
+    }
+
+    private func source(
+        id: String = "local", states: [ActivityState], teamContext: Double? = nil,
+        hasNativeAlerts: Bool = false
+    ) throws -> MenuSource {
+        let agents = try states.enumerated().map { index, state in
+            try ActivityAgent(
+                sessionID: "$1", sessionName: "backend", windowID: "@1", windowIndex: 1,
+                windowName: "Agents", paneID: "%\(index)", paneIndex: index,
+                title: "Agent \(index)", state: state, teamContext: teamContext)
+        }
+        let activity = SourceActivity(id: connection(id), snapshot: try ActivitySnapshot(
+            agents: agents, hasNativeAlerts: hasNativeAlerts))
+        return MenuSource(id: id, label: id, state: .live(activity))
     }
 
     private func fixture(_ name: String) throws -> ActivitySnapshot {

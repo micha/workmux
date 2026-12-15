@@ -51,8 +51,10 @@ outside the app, provision known hosts and noninteractive authentication, and
 verify that the remote noninteractive PATH finds tmux. Never bypass host-key
 checking. Remote-only monitoring requires neither Workmux nor tmux on the Mac.
 The reviewed Workmux producer and tmux 3.8+ must already be installed in Lima.
-Confirm the installed producer's provenance and `agent watch --help` support;
-an older installation is not verification of this revision. Do not substitute a
+Confirm the installed producer's provenance and `agent watch --help` support,
+including its required `has_native_alerts` field. Use the matching reviewed
+producer/app revision; older snapshots without this field are rejected, not
+silently treated as having no native alerts. Do not substitute a
 checkout launcher for installed-producer acceptance; leave that gate **PENDING**.
 
 In a Lima terminal, start a Bash shell and create the disposable fixture below.
@@ -126,7 +128,9 @@ actual value of `SOCKET` from Lima, save, and choose **Reload**:
 - [ ] Finder launch creates a menu-bar item without a Dock icon or ordinary app
   window.
 - [ ] The source becomes live, grouped under its tmux session, with one working
-  row and totals `⚠ 0  ♥ 1  ✓ 0`, without any attached tmux client.
+  row and expanded-menu totals `⚠ 0  ♥ 1  ✓ 0`, without any attached tmux client.
+  The closed menu-bar label retains the Workmux app icon followed by one native
+  filled heart, with no numeric activity counts.
 - [ ] In a process viewer, identify the app-owned SSH child and remote watcher;
   record PID-only identities for later lifecycle checks, not command arguments
   or stream contents. There is one watcher connection for this source, not a new
@@ -144,22 +148,26 @@ inject terminal input or forge alerts.
    fx_workmux agent state attention --pane "$PANE" --pid "$PID"
    ```
 
-   Without an alert, the row disappears and counts are zero. Observe that before
-   ringing the bell:
+   Without an alert, the row disappears and counts are zero; the closed label
+   shows only the Workmux app icon. Observe that before ringing the bell:
 
    ```sh
    printf '\a' > "$FIXTURE/events"
    ```
 
-   Check the **closed** menu-bar label becomes `⚠ 1  ♥ 0  ✓ 0`; open it and check
-   the attention row. Finished is not a claim that a task succeeded.
+   Check the **closed** menu-bar label retains the app icon followed by one
+   native filled triangle, with no heart or numeric activity counts. Open it
+   and check the attention row and totals `⚠ 1  ♥ 0  ✓ 0`.
 2. Report finished; the still-pending bell keeps it visible:
 
    ```sh
    fx_workmux agent state finished --pane "$PANE" --pid "$PID"
    ```
 
-   Check `⚠ 0  ♥ 0  ✓ 1`. Repeated reads/opening the menu must not clear the alert.
+   Check the closed label shows the app icon followed by one native checkmark;
+   the expanded menu still shows totals `⚠ 0  ♥ 0  ✓ 1`. The checkmark means
+   finished, not successful. Repeated reads/opening the menu must not clear
+   the alert.
 3. Clear the native alert by selecting its window, then return to control:
 
    ```sh
@@ -168,29 +176,60 @@ inject terminal input or forge alerts.
    fx_tmux select-window -t "$CONTROL"
    ```
 
-   Check the row disappears and live counts become zero, not Offline. The
-   finished report still exists, demonstrating report versus native-alert state.
+   Check the row disappears and live counts become zero, not Offline; the
+   closed label returns to the app icon alone. The finished report still
+   exists, demonstrating report versus native-alert state.
 4. Report working, check it reappears without a new bell, then clear the report:
 
    ```sh
    fx_workmux agent state working --pane "$PANE" --pid "$PID"
    ```
 
-   Observe the working row before clearing it:
+   Observe the working row and app icon followed by a filled heart before
+   clearing it:
 
    ```sh
    fx_workmux agent state idle --pane "$PANE"
    ```
 
-   Check live **No visible agents** and zero totals, including with the menu
-   closed. Ordinary non-team idle reports clear activity; they do not create
-   idle team rows. This is a live sidebar mirror, not a durable inbox: a prompt
-   in a selected tmux window can go uncounted even with Terminal in background.
+   Check live **No visible agents** and zero expanded-menu totals; the closed
+   label shows only the app icon. Ordinary non-team idle reports clear activity;
+   they do not create idle team rows. This is a live sidebar mirror, not a durable
+   inbox: a prompt in a selected tmux window can go uncounted even with Terminal
+   in background.
+
+5. With the ordinary agent report still cleared, ring a native alert:
+
+   ```sh
+   printf '\a' > "$FIXTURE/events"
+   ```
+
+   The sidebar's amber/yellow native-alert triangle maps to one native filled
+   triangle after the app icon in the closed menu. The expanded menu and
+   VoiceOver must describe native-window alerts separately, with zero agent
+   counts and no fabricated agent row. Clear it by selecting `"$WINDOW"`, then
+   return to `"$CONTROL"` as in step 3; the closed label returns to icon-only.
 
 ## 4. Visual and accessibility checks
 
 - [ ] Check open and closed-menu updates, readable light/dark appearance, and
-  VoiceOver's count, state, location and unavailable-source descriptions.
+  VoiceOver's count, state, location and unavailable-source descriptions. Symbols
+  must use native monochrome images, not emoji/text replacements; the existing
+  Workmux app icon stays present in every state.
+- [ ] Using three disposable fixtures with distinct sockets and source IDs/labels,
+  keep one working, one attention and one finished. Preserve pending bells for
+  attention/finished. The closed label must show app icon, filled heart, filled
+  triangle, checkmark in that order. Toggle reports and clear/recreate native
+  alerts as needed to check all eight category combinations. Selecting the agent
+  window, then returning to control, clears its alert; emit another bell when
+  restoring attention/finished or a native-only alert. Clearing a report alone
+  leaves a pending bell as an amber/yellow native alert, so icon-only zero needs
+  both all reports and all native alerts cleared. Repeat with a native-only
+  amber/yellow alert in place of the attention report. More than one
+  agent in a category, multiple native alerts, or simultaneous red attention
+  and amber/yellow native alerts must not repeat a symbol. Numeric agent totals
+  remain available in the expanded menu and VoiceOver; native alerts remain
+  separate. Check these updates while the menu is closed.
 - [ ] Set a long literal Unicode title in the private fixture, report working,
   and check truncation, wrapping and hover text rather than Markdown rendering:
 
@@ -218,7 +257,9 @@ for this fixture. Unavailable preview/VoiceOver/scrolling checks stay **PENDING*
 
 - [ ] While working is visible, destroy **only the private fixture server** with
   `fx_tmux kill-server`. The source becomes Offline with unknown counts (`? 1`),
-  not a successful zero-agent snapshot, and stale rows disappear.
+  not a successful zero-agent snapshot, and stale rows disappear. With only this
+  source configured, the closed label keeps the app icon and `? 1`, not a stale
+  heart.
 - [ ] Recreate the fixture at the same socket using section 2's commands from
   `CONTROL_PANE=` onward (refresh every saved ID/PID), then report working.
   Automatic retry restores it without Reload; backoff is capped at 15–30 seconds,
