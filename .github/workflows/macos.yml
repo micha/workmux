@@ -1,0 +1,72 @@
+name: macOS
+
+on:
+  push:
+    branches:
+      - 'ci/menu/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  menu-probe:
+    name: MenuBarExtra compile probe
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Record revision, runner and toolchain
+        run: |
+          set -euo pipefail
+          {
+            printf '## macOS compile probe\n\n'
+            printf -- '- Revision: `%s`\n' "$(git rev-parse HEAD)"
+            printf -- '- Run: %s/%s/actions/runs/%s (attempt %s)\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf -- '- Runner label: `macos-15`\n'
+            printf -- '- Architecture: `%s` (runner: `%s`)\n' "$(uname -m)" "$RUNNER_ARCH"
+            printf -- '- Deployment target: macOS 13.0 (compile only, not a runtime test)\n'
+            printf '\n### macOS\n\n```text\n'
+            sw_vers
+            printf '```\n\n### Swift\n\n```text\n'
+            xcrun swiftc --version
+            printf '```\n\n### Xcode\n\n```text\n'
+            xcodebuild -version
+            printf '```\n'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Temporary M0 probe; M3 replaces this with the real package build and tests.
+      - name: Type-check MenuBarExtra for macOS 13
+        run: |
+          set -euo pipefail
+          probe_dir="$(mktemp -d "$RUNNER_TEMP/workmux-menu-probe.XXXXXX")"
+          trap 'rm -rf "$probe_dir"' EXIT
+          cat > "$probe_dir/MenuBarExtraProbe.swift" <<'SWIFT'
+          import SwiftUI
+
+          @main
+          struct WorkmuxMenuProbe: App {
+              var body: some Scene {
+                  MenuBarExtra("Workmux", systemImage: "circle") {
+                      Text("Compile probe")
+                  }
+              }
+          }
+          SWIFT
+          target="$(uname -m)-apple-macosx13.0"
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          xcrun swiftc -typecheck -parse-as-library \
+            -target "$target" -sdk "$sdk" "$probe_dir/MenuBarExtraProbe.swift"
+          printf '\nMenuBarExtra type-check passed (`%s`).\n' "$target" | tee -a "$GITHUB_STEP_SUMMARY"

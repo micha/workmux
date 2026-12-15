@@ -246,6 +246,36 @@ python3 -m pip install -e .
 - Check `git diff --check` before finishing. Update human-facing documentation
   when workflows or limitations change.
 
+### macOS CI from Linux or Lima
+
+- Keep Pi, Workmux teams, Python tests and private tmux tests in Linux. Use
+  `.github/workflows/macos.yml` on GitHub-hosted `macos-15` for Apple SDK checks;
+  do not use a shared checkout, host build helper, self-hosted runner or remote
+  login to a developer's Mac. GitHub Actions is optional development tooling.
+- The M0 workflow uses the installed Swift/Xcode toolchain to type-check a
+  temporary minimal SwiftUI `MenuBarExtra` probe targeting macOS 13. It does not
+  build an app or start tmux, and needs no repository secrets or signing. M3
+  replaces the probe with `swift build --package-path macos` and
+  `swift test --package-path macos`.
+- Get explicit approval for the branch and push scope before publishing. An
+  approved push to `ci/menu/**` triggers CI without changing the default branch;
+  newer runs cancel superseded runs on the same branch. Manual dispatch requires
+  this workflow on the default branch first; after approval, use the Actions UI
+  or `gh workflow run macos.yml --ref BRANCH`. Do not create a PR or merge as part
+  of verification.
+- Find the run for the exact revision from Linux with
+  `gh run list --workflow macos.yml --branch BRANCH --commit "$(git rev-parse HEAD)"`.
+  Inspect failures with `gh run view RUN_ID --log-failed` or the Actions UI; use
+  `gh run view RUN_ID --log` for full metadata and compiler output. Fix locally
+  and publish compiler fixes only within the approved push scope.
+- In the handoff, record the tested commit, run URL, runner label and observed
+  architecture, Swift version and Xcode version from the job summary/logs, plus
+  the run conclusion. A successful run for another revision is not verification.
+  If pushing is not authorized or no successful matching run exists, mark hosted
+  CI **PENDING**. Local YAML/shell checks cannot verify SwiftUI compilation; a
+  recent runner targeting macOS 13 does not verify runtime behavior on macOS 13
+  or desktop behavior such as menu bar presentation, Finder launch or sleep/wake.
+
 ### README screenshot
 
 - `scripts/demo.py` stages disposable Git repositories and simulated agent/test
