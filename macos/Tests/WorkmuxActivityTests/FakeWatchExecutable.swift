@@ -17,7 +17,7 @@ final class FakeWatchExecutable {
             let script = "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$$\" > \"$WM_TEST_DIRECTORY/pid\"\n" + body + "\n"
             try Data(script.utf8).write(to: executableURL)
             try FileManager.default.setAttributes(
-                [.posixPermissions: NSNumber(value: 0o700)], atPath: executableURL.path
+                [.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: executableURL.path
             )
         } catch {
             try? FileManager.default.removeItem(at: directory)
