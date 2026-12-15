@@ -30,7 +30,6 @@ public struct MenuSource: Identifiable, Equatable, Sendable {
     public var isLive: Bool { activity != nil }
     public var sessions: [ActivitySession] { activity?.sessions ?? [] }
     public var counts: ActivityCounts { activity?.counts ?? ActivityCounts() }
-    public var hasNativeAlerts: Bool { activity?.snapshot.hasNativeAlerts ?? false }
 
     public var statusDescription: String {
         switch state {
@@ -75,7 +74,6 @@ public struct MenuPresentation: Equatable, Sendable {
     }
 
     public var unknownSourceCount: Int { sources.filter { !$0.isLive }.count }
-    public var hasNativeAlerts: Bool { sources.contains(where: { $0.hasNativeAlerts }) }
 
     public var state: MenuPresentationState {
         guard !sources.isEmpty else { return .noSources }
@@ -86,30 +84,12 @@ public struct MenuPresentation: Equatable, Sendable {
             }) ? .connecting : .offline
         }
         if unknownSourceCount > 0 { return .partiallyUnavailable }
-        if counts.total > 0 || hasNativeAlerts { return .active }
+        if counts.total > 0 { return .active }
         return sources.contains(where: { !($0.activity?.snapshot.agents.isEmpty ?? true) })
             ? .idle : .empty
     }
 
-    /// The actual app icon always leads; activity categories are independent,
-    /// binary indicators in working, attention/native-alert, finished order.
-    /// Finished does not imply success. Use native images, not text/emoji glyphs.
-    public var menuBarSystemImages: [String] {
-        var images = ["rectangle.3.group"]
-        let counts = counts
-        if counts.working > 0 { images.append("heart.fill") }
-        if counts.attention > 0 || hasNativeAlerts { images.append("triangle.fill") }
-        if counts.finished > 0 { images.append("checkmark") }
-        return images
-    }
-
-    /// Unavailable-source counts are separate from the binary activity symbols.
     /// A question mark means unknown counts, never zero agents on that source.
-    public var menuBarUnknownText: String {
-        unknownSourceCount > 0 ? "? \(unknownSourceCount)" : ""
-    }
-
-    /// Numeric activity totals for the expanded menu, not the menu-bar label.
     public var menuBarText: String {
         guard !sources.isEmpty else { return "Workmux" }
         var text = "Workmux"
@@ -130,7 +110,6 @@ public struct MenuPresentation: Equatable, Sendable {
                 "\(counts.attention) \(counts.attention == 1 ? "agent needs" : "agents need") attention, "
                 + "\(counts.working) working, \(counts.finished) finished")
         }
-        if hasNativeAlerts { descriptions.append("Native window alerts present") }
         if unknownSourceCount > 0 {
             descriptions.append(
                 "\(unknownSourceCount) \(unknownSourceCount == 1 ? "source has" : "sources have") unknown counts")
@@ -147,7 +126,7 @@ public struct MenuPresentation: Equatable, Sendable {
             return "Some sources are unavailable or connecting. Counts include live sources only."
         case .empty: return "No visible agents."
         case .idle: return "Only idle team members are visible."
-        case .active: return hasNativeAlerts ? "Live activity." : "Live agent activity."
+        case .active: return "Live agent activity."
         }
     }
 }

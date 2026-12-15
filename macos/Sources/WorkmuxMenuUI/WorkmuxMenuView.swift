@@ -41,13 +41,9 @@ public struct WorkmuxMenuLabel: View {
 
     public var body: some View {
         HStack(spacing: 4) {
-            ForEach(presentation.menuBarSystemImages, id: \.self) { systemImage in
-                Image(systemName: systemImage)
-            }
-            if !presentation.menuBarUnknownText.isEmpty {
-                Text(verbatim: presentation.menuBarUnknownText)
-                    .monospacedDigit()
-            }
+            Image(systemName: "rectangle.3.group")
+            Text(verbatim: presentation.menuBarText)
+                .monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: presentation.accessibilityLabel))
@@ -138,10 +134,6 @@ public struct WorkmuxMenuView: View {
                 Text(verbatim: source.statusDescription)
                     .font(.caption)
                     .foregroundColor(source.isLive ? .secondary : .primary)
-                if source.hasNativeAlerts {
-                    Text("Native window alerts present")
-                        .font(.caption)
-                }
             }
             .accessibilityElement(children: .combine)
 

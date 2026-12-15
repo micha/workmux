@@ -119,8 +119,7 @@ class CliHelpTests(unittest.TestCase):
                              "No source pane, sidebar, or attached client", "never starts a server",
                              "pending native tmux alert", "not a persistent inbox", "finished does not mean success",
                              "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
-                             "timeout", "nonzero", "stderr", "no snapshot", "has_native_alerts boolean",
-                             "Unclassified native window alerts", "never as agents")
+                             "timeout", "nonzero", "stderr", "no snapshot")
         self.assertNotIn("--pane", help_text)
         self.assertIn("watch", self.help_text("agent"))
 
@@ -132,8 +131,7 @@ class CliHelpTests(unittest.TestCase):
                              "timeout", "nonzero", "stderr", "failed sample", "immediately",
                              "once a second", "only changes", "including empty", "heartbeat every 10 seconds",
                              "flushed immediately", "three seconds", "closed pipe ends quietly",
-                             "No reconnect or event replay", "Ctrl-C", "SIGTERM", "has_native_alerts boolean",
-                             "native alert flag remains independent")
+                             "No reconnect or event replay", "Ctrl-C", "SIGTERM")
         self.assertNotIn("--pane", help_text)
         self.assertNotIn("--interval", help_text)
 

@@ -964,12 +964,8 @@ quietly with exit 0. If a complete frame cannot be written within three seconds,
 the watcher exits nonzero rather than queueing snapshots indefinitely; the final
 line can be incomplete on an interrupted or failed write.
 
-Output is one compact UTF-8 JSON object followed by LF, with `version: 1`, a
-required `has_native_alerts` boolean, and an `agents` array. The boolean is true
-when an enabled session has a visible amber/yellow native-window alert triangle
-in the sidebar, including alongside idle team members; these are not agent rows.
-Classified attention/finished alerts remain represented by their agent states.
-Each agent row contains `session_id`, `session_name`, `window_id`,
+Output is one compact UTF-8 JSON object followed by LF, with `version: 1` and an
+`agents` array. Each row contains `session_id`, `session_name`, `window_id`,
 `window_index`, `window_name`, `pane_id`, `pane_index`, `title`, `state`, and
 `team_context`. Pane index, title, and context can be null; context is a
 percentage. States are `attention`, `working`, `finished`, and verified team
@@ -983,13 +979,10 @@ This is a live sidebar mirror, not a persistent inbox. Working is visible withou
 an alert; attention and finished require a pending native tmux alert. Clearing
 that alert removes a passive row or returns a verified team member to idle.
 A prompt in a selected window can therefore go uncounted even when your terminal
-is in the background. Finished does not mean success. Unclassified native alerts
-are represented only by `has_native_alerts`, never added to agent counts or rows.
-Activity in sessions not enabled for Workmux is excluded.
+is in the background. Finished does not mean success. Unrelated native alerts
+and activity in sessions not enabled for Workmux are excluded.
 
-A reachable server with no visible agents or native-window alert triangles returns
-`{"version":1,"has_native_alerts":false,"agents":[]}`. With only unclassified
-native alerts, `agents` is still empty but `has_native_alerts` is true.
+A reachable server with no visible agents returns `{"version":1,"agents":[]}`.
 A missing server, timeout, failed query, or snapshot larger than 4 MiB before LF
 instead exits nonzero with a diagnostic on stderr and no snapshot for the failed
 sample. `watch` stops on these errors rather than emitting an empty snapshot or

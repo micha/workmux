@@ -10,8 +10,8 @@ from workmux.activity_watch import ActivityWriter, watch_agent
 from workmux.core import Tmux, WorkmuxError
 
 
-EMPTY = {"version": 1, "has_native_alerts": False, "agents": []}
-ACTIVE = {"version": 1, "has_native_alerts": False, "agents": [{"pane_id": "%1", "title": "π", "state": "working"}]}
+EMPTY = {"version": 1, "agents": []}
+ACTIVE = {"version": 1, "agents": [{"pane_id": "%1", "title": "π", "state": "working"}]}
 
 
 class StopWatch(Exception):
@@ -87,7 +87,7 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(writer.checks, 11)  # Also check before the terminating sample.
 
     def test_equality_is_decoded_content_not_dictionary_encoding_order(self):
-        reordered = {"agents": [], "has_native_alerts": False, "version": 1}
+        reordered = {"agents": [], "version": 1}
         self.assertNotEqual(encode_snapshot(EMPTY), encode_snapshot(reordered))
         _, writer, _, encodes = self.run_samples([EMPTY, reordered, EMPTY])
         self.assertEqual(len(writer.frames), 1)
@@ -104,20 +104,13 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual([at for at, _ in writer.frames], [0.0, 8.0, 18.0])
 
     def test_removal_emits_empty_once_and_list_order_changes_are_visible(self):
-        pair = {"version": 1, "has_native_alerts": False, "agents": [{"pane_id": "%1"}, {"pane_id": "%2"}]}
-        reversed_pair = {"version": 1, "has_native_alerts": False, "agents": list(reversed(pair["agents"]))}
+        pair = {"version": 1, "agents": [{"pane_id": "%1"}, {"pane_id": "%2"}]}
+        reversed_pair = {"version": 1, "agents": list(reversed(pair["agents"]))}
         _, writer, _, _ = self.run_samples([ACTIVE, EMPTY, EMPTY, pair, reversed_pair])
         self.assertEqual(writer.frames, [(0.0, encode_snapshot(ACTIVE)),
                                          (1.0, encode_snapshot(EMPTY)),
                                          (3.0, encode_snapshot(pair)),
                                          (4.0, encode_snapshot(reversed_pair))])
-
-    def test_native_alert_only_changes_emit_without_fabricating_agent_rows(self):
-        native = {"version": 1, "has_native_alerts": True, "agents": []}
-        _, writer, _, _ = self.run_samples([EMPTY, native, native, EMPTY])
-        self.assertEqual(writer.frames, [(0.0, encode_snapshot(EMPTY)),
-                                         (1.0, encode_snapshot(native)),
-                                         (3.0, encode_snapshot(EMPTY))])
 
     def test_read_and_write_time_are_included_in_sampling_cadence(self):
         clock, _, reads, _ = self.run_samples([ACTIVE] * 3, read_duration=0.25, write_duration=0.25)

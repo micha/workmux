@@ -3,9 +3,7 @@
 An optional, menu-bar-only app for macOS 13+. It reads Workmux activity from
 local tmux servers, trusted hosts over SSH, or both, without attaching a terminal
 or changing tmux alerts. Workmux and tmux must be installed on each monitored
-host; neither is bundled. SSH-only monitoring needs neither on the Mac. Use the
-same reviewed revision of the producer and app: snapshots require the separate
-`has_native_alerts` field for native-window alerts.
+host; neither is bundled. SSH-only monitoring needs neither on the Mac.
 
 ## Build or obtain a reviewed app
 
@@ -129,19 +127,6 @@ updates the menu, including while closed. Linked locations remain visible but
 a pane counts once per source; identical pane IDs on different sources count
 independently. Empty means a successful empty snapshot, not a failed connection.
 Idle team members are visible without contributing to activity totals.
-
-The closed menu-bar label always keeps the Workmux app icon. After it, native
-monochrome symbols appear in a fixed order: filled heart for working agents,
-filled triangle for attention agents or unclassified native-window alerts,
-then checkmark for finished agents. This maps sidebar hearts to hearts, green
-triangles to checkmarks, and red or amber/yellow triangles to triangles. Each
-symbol appears at most once, and categories are independent: simultaneous
-working, attention/native alerts and finished activity shows all three.
-Finished does not imply success. With no activity, native-window alerts or
-unavailable sources, only the app icon remains. Numeric agent counts remain in
-the expanded menu and VoiceOver labels; native-window alerts are described
-separately and never counted as agents. The separate `? N` unavailable-source
-indicator is unchanged.
 
 A failed child, invalid stream or freshness timeout marks only that source
 **Offline**, removes its rows and counts, and retries automatically; healthy

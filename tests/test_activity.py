@@ -52,7 +52,7 @@ class ActivityProjectionTests(unittest.TestCase):
         self.assertEqual(kwargs, {})  # Bounded defaults; no missing_ok discovery path.
         run.assert_not_called()
         self.assertEqual(Tmux.read, original)
-        self.assertEqual(result, {"version": 1, "has_native_alerts": False, "agents": [{
+        self.assertEqual(result, {"version": 1, "agents": [{
             "session_id": "$1", "session_name": "backend", "window_id": "@4",
             "window_index": 2, "window_name": "window", "pane_id": "%1",
             "pane_index": 0, "title": "title", "state": "working", "team_context": None}]})
@@ -77,42 +77,7 @@ class ActivityProjectionTests(unittest.TestCase):
         with patch("workmux.core.os.kill", side_effect=ProcessLookupError):
             result = self.snapshot(*rows)
         self.assertEqual([row["pane_id"] for row in result["agents"]], ["%3"])
-        self.assertEqual(self.snapshot(session(), pane(state=None)),
-                         {"version": 1, "has_native_alerts": True, "agents": []})
-
-    def test_native_alert_flag_matches_visible_managed_window_triangles(self):
-        for flags in ("*", "!", "#", "~"):
-            with self.subTest(flags=flags):
-                snapshot = self.snapshot(session(), pane(state=None, flags=flags))
-                self.assertIs(snapshot["has_native_alerts"], flags != "*")
-                self.assertEqual(snapshot["agents"], [])
-
-        snapshot = self.snapshot(session(), session("$2", managed="0"),
-                                 pane(state=None, flags="*"), pane(sid="$2", state=None))
-        self.assertIs(snapshot["has_native_alerts"], False)
-        self.assertEqual(snapshot["agents"], [])
-
-    def test_native_alert_flag_is_separate_from_classified_agent_activity(self):
-        for state in ("working", "attention", "finished"):
-            with self.subTest(state=state):
-                classified = self.snapshot(session(), pane(state=state))
-                self.assertIs(classified["has_native_alerts"], False)
-                self.assertEqual([row["state"] for row in classified["agents"]], [state])
-                mixed = self.snapshot(session(), pane(state=state),
-                                      pane("%2", wid="@5", state=None))
-                self.assertIs(mixed["has_native_alerts"], True)
-                self.assertEqual(mixed["agents"], classified["agents"])
-
-    def test_native_alert_flag_preserves_unrelated_triangle_beside_idle_team(self):
-        launch = "a" * 32
-        metadata = json.dumps({"panes": ["%1", "%2", "%3"], "team": {
-            "id": "b" * 32, "directory": "/private/never-public", "retain_workers": False}})
-        team = [metadata, "123", launch, launch + ":456", "1", ""]
-        rows = [session(), *(pane(f"%{index}", state=None, team=team) for index in (1, 2, 3))]
-        with patch("workmux.teams.process_details", return_value=(100, "S", 122, 123)):
-            snapshot = self.snapshot(*rows)
-        self.assertIs(snapshot["has_native_alerts"], True)
-        self.assertEqual([row["state"] for row in snapshot["agents"]], ["idle"] * 3)
+        self.assertEqual(self.snapshot(session(), pane(state=None)), {"version": 1, "agents": []})
 
     def test_verified_team_role_order_idle_context_and_stale_registration(self):
         launch = "a" * 32
@@ -156,7 +121,7 @@ class ActivityProjectionTests(unittest.TestCase):
 
 class ActivityEncodingTests(unittest.TestCase):
     def test_empty_frame_is_exact_and_unicode_is_utf8_not_ascii_escape(self):
-        self.assertEqual(encode_snapshot({"version": 1, "has_native_alerts": False, "agents": []}), b'{"version":1,"has_native_alerts":false,"agents":[]}\n')
+        self.assertEqual(encode_snapshot({"version": 1, "agents": []}), b'{"version":1,"agents":[]}\n')
         frame = encode_snapshot({"title": "π\nquote\""})
         self.assertIn("π".encode(), frame)
         self.assertEqual(frame.count(b"\n"), 1)

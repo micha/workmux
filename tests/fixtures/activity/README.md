@@ -1,14 +1,10 @@
 # Activity snapshot fixtures
 
 These are shared version 1 producer/consumer examples, not recorded user data.
-Each `.json` file is one compact UTF-8 frame followed by exactly one LF, with
-required `version`, `has_native_alerts`, and `agents` fields. The boolean tracks
-visible unclassified native-window alert triangles separately from agent rows.
+Each `.json` file is one compact UTF-8 frame followed by exactly one LF.
 
-- `empty.json`: a reachable server with no visible agents or native-window alert
-  triangles. A missing server must fail instead of emitting this frame.
-- `native-alert-only.json`: no visible agents, but at least one amber/yellow
-  native-window alert triangle. Agent counts remain zero.
+- `empty.json`: a reachable server with no visible agents. A missing server must
+  fail instead of emitting this frame.
 - `multiple-linked.json`: all four states, verified team context percentages at
   50%, 64.99%, and 65%, literal Unicode/markup-like labels, and linked locations.
   The same pane may appear under multiple sessions with different labels or
