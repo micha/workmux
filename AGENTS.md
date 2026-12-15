@@ -256,11 +256,11 @@ python3 -m pip install -e .
   `.github/workflows/macos.yml` on GitHub-hosted `macos-15` for Apple SDK checks;
   do not use a shared checkout, host build helper, self-hosted runner or remote
   login to a developer's Mac. GitHub Actions is optional development tooling.
-- The M0 workflow uses the installed Swift/Xcode toolchain to type-check a
-  temporary minimal SwiftUI `MenuBarExtra` probe targeting macOS 13. It does not
-  build an app or start tmux, and needs no repository secrets or signing. M3
-  replaces the probe with `swift build --package-path macos` and
-  `swift test --package-path macos`.
+- The workflow uses the installed Swift/Xcode toolchain to run
+  `swift build --package-path macos` and `swift test --package-path macos`.
+  The package targets macOS 13+ and currently contains only the Foundation
+  activity library and its tests. It does not build an app or start tmux, and
+  needs no repository secrets or signing.
 - Get explicit approval for the branch and push scope before publishing. An
   approved push to `ci/menu/**` triggers CI without changing the default branch;
   newer runs cancel superseded runs on the same branch. Manual dispatch requires
@@ -278,8 +278,8 @@ python3 -m pip install -e .
   architecture, Swift version and Xcode version from the job summary/logs, plus
   the run conclusion. A successful run for another revision is not verification.
   If pushing is not authorized or no successful matching run exists, mark hosted
-  CI **PENDING**. Local YAML/shell checks cannot verify SwiftUI compilation; a
-  recent runner targeting macOS 13 does not verify runtime behavior on macOS 13
+  CI **PENDING**. Local YAML/shell checks cannot verify Swift compilation or
+  package tests; tests on a recent runner do not verify runtime behavior on macOS 13
   or desktop behavior such as menu bar presentation, Finder launch or sleep/wake.
 
 ### README screenshot
