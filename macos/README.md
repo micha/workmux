@@ -72,16 +72,25 @@ closed. Linked locations remain visible but a pane counts once per source.
 Empty means a successful empty snapshot, not a failed connection. Idle team
 members are visible without contributing to activity totals.
 
-A failed child or invalid stream marks only that source **Offline** and removes
-its counts; healthy sources continue. Choose **Reload** to reconnect manually.
-Reload stops and reaps the old children before replacements start. **Quit
-Workmux**, including normal macOS application termination, cancels and reaps
-owned children before exit.
+A failed child, invalid stream or freshness timeout marks only that source
+**Offline**, removes its rows and counts, and retries automatically; healthy
+sources continue. A source must deliver its first valid frame within 30 seconds
+of launch and another within 30 seconds of each valid frame. Receipt time is
+measured locally with a monotonic clock that includes sleep, not a remote clock.
+On wake, the app rechecks freshness immediately; it does not restart sources
+that are still fresh. Unavailable sources have unknown counts, never zero.
 
-This version has no retries, freshness deadlines or sleep/wake recovery. A silent
-or hung child can leave its last snapshot displayed as live until reload. These
-recovery features precede SSH support. Activity mirrors Workmux's live alert
-semantics, not a durable inbox; finished does not imply success.
+Retries use independent capped exponential backoff with random jitter: the first
+wait is 0.5–1 second, then 1–2, 2–4, 4–8 and 8–16 seconds, capped at 15–30 seconds.
+Any valid frame, including an empty snapshot, resets the backoff. The previous
+child is stopped and reaped before any replacement starts; cleanup can extend
+the wait. Choose **Reload** to reconnect manually after validating the settings.
+Reload, source removal and **Quit Workmux** invalidate old callbacks and cancel
+pending retries. Normal macOS application termination waits for owned children
+to be cancelled and reaped before exit.
+
+Activity mirrors Workmux's live alert semantics, not a durable inbox; finished
+does not imply success. SSH sources remain unsupported in this version.
 
 Hosted builds verify compilation, tests and archive structure, not Finder launch,
 menu visuals, VoiceOver, closed-menu redraws, macOS 13 runtime behavior or

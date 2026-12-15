@@ -62,6 +62,10 @@ final class MenuPresentationTests: XCTestCase {
         XCTAssertNotEqual(connecting.accessibilityLabel, offline.accessibilityLabel)
         XCTAssertTrue(connecting.accessibilityLabel.contains("Connecting"))
         XCTAssertTrue(offline.accessibilityLabel.contains("offline"))
+        XCTAssertTrue(offline.accessibilityLabel.contains("Retrying automatically"))
+        XCTAssertEqual(offline.sources[0].statusDescription,
+                       "Offline — counts unknown. Retrying automatically.")
+        XCTAssertFalse(offline.sources[0].statusDescription.contains("Reload"))
 
         let idleAgents = try fixture("multiple-linked").agents.filter { $0.state == .idle }
         let idleActivity = SourceActivity(id: connection("a"), snapshot: try ActivitySnapshot(agents: idleAgents))

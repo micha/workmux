@@ -152,14 +152,19 @@ final class LocalMenuControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testEOFRemovesPreviouslyLiveRowsAndCountsUntilManualReload() async throws {
+    func testEOFRemovesPreviouslyLiveRowsAndCountsUntilAutomaticRetry() async throws {
         let harness = try RuntimeTestHarness()
         let finish = harness.quote(harness.file("finish").path)
         let child = try harness.watcher("ending", body:
             RuntimeTestHarness.emit(try runtimeFixture("multiple-linked"))
             + "while [ ! -e " + finish + " ]; do /bin/sleep 0.01; done\n")
         try harness.writeSources([harness.source("ending", executable: child)])
-        let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL))
+        let clock = SupervisionTestClock()
+        let runtime = SourceSupervisionRuntime(
+            now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) },
+            jitter: { 1 }, startWatch: SourceSupervisionRuntime.continuous().startWatch
+        )
+        let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL), runtime: runtime)
         await controller.reload()
         _ = await eventually { controller.presentation.sources.first?.isLive == true }
         try Data().write(to: harness.file("finish"))
@@ -169,8 +174,70 @@ final class LocalMenuControllerTests: XCTestCase {
             XCTAssertEqual(controller.presentation.sources.first?.sessions.count, 0)
             XCTAssertEqual(try harness.launches("ending").count, 1)
         }
+        // Hold the replacement open after the deterministic retry deadline.
+        try FileManager.default.removeItem(at: harness.file("finish"))
+        clock.advance(by: .seconds(1))
+        _ = await eventually { controller.presentation.sources.first?.isLive == true }
+        XCTAssertEqual(try harness.launches("ending").count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: harness.file("ending.overlap").path))
         await controller.shutdown()
         try harness.assertReaped("ending")
+    }
+
+    @MainActor
+    func testMalformedLiveStreamDropsCountsAndAutomaticallyRecovers() async throws {
+        let harness = try RuntimeTestHarness()
+        let marker = harness.quote(harness.file("first launch").path)
+        let trigger = harness.quote(harness.file("malform").path)
+        let emit = RuntimeTestHarness.emit(try runtimeFixture("multiple-linked"))
+        let child = try harness.watcher("decode-retry", body:
+            "if [ ! -e " + marker + " ]; then\n"
+            + "printf x > " + marker + "\n" + emit
+            + "while [ ! -e " + trigger + " ]; do /bin/sleep 0.01; done\n"
+            + "printf 'invalid JSON\\n'\nexec /bin/sleep 30\nfi\n" + emit + "exec /bin/sleep 30")
+        try harness.writeSources([harness.source("one", executable: child)])
+        let clock = SupervisionTestClock()
+        let runtime = SourceSupervisionRuntime(
+            now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) },
+            jitter: { 1 }, startWatch: SourceSupervisionRuntime.continuous().startWatch
+        )
+        let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL), runtime: runtime)
+        await controller.reload()
+        _ = await eventually { controller.presentation.counts.working == 1 }
+        let original = controller.presentation.sources.first?.activity?.id
+        try Data().write(to: harness.file("malform"))
+        _ = await eventually { controller.presentation.state == .offline }
+        XCTAssertEqual(controller.presentation.counts.total, 0)
+        XCTAssertEqual(controller.presentation.sources.first?.sessions.count, 0)
+        clock.advance(by: .seconds(1))
+        _ = await eventually { controller.presentation.counts.working == 1 }
+        XCTAssertNotEqual(controller.presentation.sources.first?.activity?.id, original)
+        XCTAssertEqual(try harness.launches("decode-retry").count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: harness.file("decode-retry.overlap").path))
+        await controller.shutdown()
+        try harness.assertReaped("decode-retry")
+    }
+
+    @MainActor
+    func testMissingExecutableAutomaticallyRetriesAfterItBecomesAvailable() async throws {
+        let harness = try RuntimeTestHarness()
+        let executable = harness.file("launch-retry watcher ;$()")
+        try harness.writeSources([harness.source("one", executable: executable)])
+        let clock = SupervisionTestClock()
+        let runtime = SourceSupervisionRuntime(
+            now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0) },
+            jitter: { 1 }, startWatch: SourceSupervisionRuntime.continuous().startWatch
+        )
+        let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL), runtime: runtime)
+        await controller.reload()
+        _ = await eventually { controller.presentation.state == .offline }
+        _ = try harness.watcher("launch-retry", body:
+            RuntimeTestHarness.emit(try runtimeFixture("multiple-linked")) + "exec /bin/sleep 30")
+        clock.advance(by: .seconds(1))
+        _ = await eventually { controller.presentation.counts.working == 1 }
+        XCTAssertEqual(try harness.launches("launch-retry").count, 1)
+        await controller.shutdown()
+        try harness.assertReaped("launch-retry")
     }
 
     @MainActor
@@ -214,13 +281,19 @@ final class LocalMenuControllerTests: XCTestCase {
         let first = try SnapshotDecoder.decode(runtimeFixture("multiple-linked"))
         let empty = try SnapshotDecoder.decode(runtimeFixture("empty"))
         var received: [ActivitySnapshot] = []
-        let delivery = LatestSnapshotDelivery { received.append($0) }
+        let delivery = LatestSnapshotDelivery(now: { .zero }, startedAt: .zero,
+                                               freshnessLimit: .seconds(30)) { snapshot, _, _ in
+            received.append(snapshot)
+        }
         for _ in 0..<10_000 { delivery.offer(first) }
         delivery.offer(empty)
         _ = await eventually { received.count == 1 }
         XCTAssertEqual(received, [empty])
         delivery.offer(first)
-        delivery.deactivate()
+        // Timely valid receipt is available to failure/reset policy even before
+        // its UI callback runs, and is retained across repeated invalidation.
+        XCTAssertTrue(delivery.deactivate())
+        XCTAssertTrue(delivery.deactivate())
         // The delivery task is queued on this actor; let it run after invalidation.
         await Task.yield()
         XCTAssertEqual(received, [empty])

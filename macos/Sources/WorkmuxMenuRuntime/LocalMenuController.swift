@@ -2,14 +2,15 @@ import Foundation
 import WorkmuxActivity
 import WorkmuxMenuPresentation
 
-/// M6's explicit local lifecycle: reload replaces a validated configuration and
-/// Quit waits for owned children. Retry and heartbeat policy belong to M7.
+/// Validates complete configurations and serializes replacement and shutdown.
+/// Each source independently supervises freshness, cleanup and retry.
 @MainActor
 public final class LocalMenuController {
     public private(set) var presentation = MenuPresentation()
 
     private let store: LocalSettingsStore
     private let onChange: @MainActor (MenuPresentation) -> Void
+    private let runtime: SourceSupervisionRuntime
     private var sources: [LocalSource] = []
     private var states: [String: MenuSourceState] = [:]
     private var connections: [String: Connection] = [:]
@@ -19,17 +20,29 @@ public final class LocalMenuController {
     private var notice: String?
 
     private struct Connection: Sendable {
-        let id: SourceConnectionID
-        let watch: LocalActivityWatch
-        let delivery: LatestSnapshotDelivery
+        let id: UUID
+        let supervisor: SourceSupervisor
     }
 
-    public init(
+    public convenience init(
         store: LocalSettingsStore = LocalSettingsStore(),
         onChange: @escaping @MainActor (MenuPresentation) -> Void = { _ in }
     ) {
+        self.init(store: store, runtime: .continuous(), onChange: onChange)
+    }
+
+    init(store: LocalSettingsStore, runtime: SourceSupervisionRuntime,
+         onChange: @escaping @MainActor (MenuPresentation) -> Void = { _ in }) {
         self.store = store
+        self.runtime = runtime
         self.onChange = onChange
+    }
+
+    /// Called by the app's actual workspace wake notification. No unconditional
+    /// restart: elapsed continuous time decides which sources need recovery.
+    public func systemDidWake() {
+        guard !shuttingDown else { return }
+        for connection in connections.values { connection.supervisor.recheckFreshness() }
     }
 
     /// The complete file is validated before any working child is disturbed.
@@ -102,38 +115,20 @@ public final class LocalMenuController {
         guard !shuttingDown else { return }
 
         for source in sources {
-            let id = SourceConnectionID(sourceID: source.id)
-            let delivery = LatestSnapshotDelivery { [weak self] snapshot in
-                self?.receive(snapshot, from: id)
+            let id = UUID()
+            let supervisor = SourceSupervisor(source: source, runtime: runtime) { [weak self] state in
+                guard let self, !self.shuttingDown, self.connections[source.id]?.id == id else { return }
+                self.states[source.id] = state
+                self.publish()
             }
-            let watch = LocalActivityWatch.start(command: source.command) { snapshot in
-                delivery.offer(snapshot)
-            }
-            connections[source.id] = Connection(id: id, watch: watch, delivery: delivery)
-            Task { @MainActor [weak self, watch] in
-                _ = await watch.waitForTermination()
-                self?.terminated(id)
-            }
+            connections[source.id] = Connection(id: id, supervisor: supervisor)
+            supervisor.start()
         }
-    }
-
-    private func receive(_ snapshot: ActivitySnapshot, from id: SourceConnectionID) {
-        guard !shuttingDown, connections[id.sourceID]?.id == id else { return }
-        states[id.sourceID] = .live(SourceActivity(id: id, snapshot: snapshot))
-        publish()
-    }
-
-    private func terminated(_ id: SourceConnectionID) {
-        guard !shuttingDown, let connection = connections[id.sourceID], connection.id == id else { return }
-        connection.delivery.deactivate()
-        connections.removeValue(forKey: id.sourceID)
-        states[id.sourceID] = .offline
-        publish()
     }
 
     /// Keep ownership until reaping completes, but reject every old callback.
     private func invalidateConnections() {
-        for connection in connections.values { connection.delivery.deactivate() }
+        for connection in connections.values { connection.supervisor.deactivate() }
     }
 
     private func stopConnections() async {
@@ -141,7 +136,7 @@ public final class LocalMenuController {
         connections.removeAll()
         await withTaskGroup(of: Void.self) { group in
             for connection in old {
-                group.addTask { _ = await connection.watch.cancelAndReap() }
+                group.addTask { await connection.supervisor.stop() }
             }
         }
     }
@@ -151,51 +146,5 @@ public final class LocalMenuController {
             MenuSource(id: $0.id, label: $0.label, state: states[$0.id] ?? .offline)
         }, notice: notice)
         onChange(presentation)
-    }
-}
-
-/// Full snapshots can replace each other while the main actor is busy. Keep
-/// only the newest value and one scheduled delivery, never one Task per frame.
-final class LatestSnapshotDelivery: @unchecked Sendable {
-    private let lock = NSLock()
-    private let receive: @MainActor @Sendable (ActivitySnapshot) -> Void
-    private var latest: ActivitySnapshot?
-    private var scheduled = false
-    private var active = true
-
-    init(receive: @escaping @MainActor @Sendable (ActivitySnapshot) -> Void) {
-        self.receive = receive
-    }
-
-    func offer(_ snapshot: ActivitySnapshot) {
-        lock.lock()
-        guard active else { lock.unlock(); return }
-        latest = snapshot
-        let shouldSchedule = !scheduled
-        scheduled = true
-        lock.unlock()
-        if shouldSchedule {
-            Task { @MainActor [self] in drain() }
-        }
-    }
-
-    func deactivate() {
-        lock.lock()
-        active = false
-        latest = nil
-        lock.unlock()
-    }
-
-    @MainActor
-    private func drain() {
-        if let snapshot = takeLatest() { receive(snapshot) }
-    }
-
-    private func takeLatest() -> ActivitySnapshot? {
-        lock.lock()
-        defer { lock.unlock() }
-        scheduled = false
-        defer { latest = nil }
-        return active ? latest : nil
     }
 }

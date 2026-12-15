@@ -33,6 +33,7 @@ private struct LiveMenuLabel: View {
 private final class WorkmuxMenuDelegate: NSObject, NSApplicationDelegate {
     let model = MenuModel()
     private var terminating = false
+    private var wakeObserver: WakeNotificationObserver?
     private lazy var controller = LocalMenuController { [weak model = self.model] presentation in
         model?.presentation = presentation
     }
@@ -51,12 +52,20 @@ private final class WorkmuxMenuDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        wakeObserver = WakeNotificationObserver(
+            center: NSWorkspace.shared.notificationCenter,
+            name: NSWorkspace.didWakeNotification
+        ) { [weak self] in
+            self?.controller.systemDidWake()
+        }
         Task { await controller.reload() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }
         terminating = true
+        wakeObserver?.invalidate()
+        wakeObserver = nil
         Task {
             await controller.shutdown()
             sender.reply(toApplicationShouldTerminate: true)

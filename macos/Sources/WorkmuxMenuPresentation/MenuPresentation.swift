@@ -35,7 +35,7 @@ public struct MenuSource: Identifiable, Equatable, Sendable {
         switch state {
         case .connecting: return "Connecting — counts unknown"
         case .live: return "Live"
-        case .offline: return "Offline — counts unknown. Reload to reconnect."
+        case .offline: return "Offline — counts unknown. Retrying automatically."
         }
     }
 }
@@ -121,7 +121,7 @@ public struct MenuPresentation: Equatable, Sendable {
         switch state {
         case .noSources: return "No sources configured. Monitoring is not started."
         case .connecting: return "Connecting. Agent counts are unknown."
-        case .offline: return "Sources are offline. Agent counts are unknown."
+        case .offline: return "Sources are offline. Agent counts are unknown. Retrying automatically."
         case .partiallyUnavailable:
             return "Some sources are unavailable or connecting. Counts include live sources only."
         case .empty: return "No visible agents."
