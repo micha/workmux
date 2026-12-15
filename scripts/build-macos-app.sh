@@ -54,7 +54,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$plist")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")" = 13.0
 test "$(/usr/libexec/PlistBuddy -c 'Print :WorkmuxRevision' "$plist")" = "$revision"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WorkmuxArchitecture' "$plist")" = "$architecture"
-/usr/bin/lipo -verify_arch "$architecture" "$executable"
+/usr/bin/lipo "$executable" -verify_arch "$architecture"
 mv -f -- "$pending" "$archive"
 printf 'Built and verified: %s\n' "$archive"
 if [[ -n ${GITHUB_OUTPUT:-} ]]; then
