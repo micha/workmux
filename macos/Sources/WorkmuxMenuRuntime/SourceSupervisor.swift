@@ -51,7 +51,7 @@ final class SourceSupervisor {
 
     struct FailureObservation: Equatable, Sendable {
         let connectionID: SourceConnectionID
-        let lastReceipt: Duration
+        let lastReceipt: Duration?
         let termination: LocalWatchTermination?
         let failure: SourceFailure
     }
@@ -254,7 +254,7 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
     private let receive: @MainActor @Sendable (ActivitySnapshot, Duration, Bool) -> Void
     private let freshnessLimit: Duration
     private var lastReceipt: Duration
-    private var lastValidReceipt: Duration
+    private var lastValidReceipt: Duration?
     private var missedDeadline = false
     private var hasValidReceipt = false
     private var latest: (ActivitySnapshot, Duration, Bool)?
@@ -266,7 +266,6 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
          receive: @escaping @MainActor @Sendable (ActivitySnapshot, Duration, Bool) -> Void) {
         self.now = now
         self.lastReceipt = startedAt
-        self.lastValidReceipt = startedAt
         self.freshnessLimit = freshnessLimit
         self.receive = receive
     }
@@ -290,7 +289,7 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
         if shouldSchedule { Task { @MainActor [self] in drainScheduled() } }
     }
 
-    var lastReceiptTime: Duration {
+    var lastReceiptTime: Duration? {
         lock.lock()
         defer { lock.unlock() }
         return lastValidReceipt
