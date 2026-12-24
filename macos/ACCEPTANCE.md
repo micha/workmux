@@ -87,8 +87,14 @@ start_fixture && report working
   source shows the icon and `♥`, one working agent at the correct location,
   and one long-running SSH watcher after lookup completes.
 - [ ] Quit and relaunch from Finder. Monitoring resumes silently without opening
-  the menu or taking focus. In a separate isolated test with tools available
-  locally, check **Add Local** defaults to `default`, then override with a
+  the menu or taking focus.
+- [ ] With the SSH source saved, open **Settings…** without selecting a source.
+  Check the entire window fits onscreen and **Add Local** and **Add SSH** are
+  visible above the source list. Resize to the minimum, choose **Add Local**,
+  and expand **Advanced**. Both add buttons and **Save** should stay visible
+  without scrolling. Close without saving and check the SSH source is unchanged.
+- [ ] In a separate isolated test with tools available locally, check
+  **Add Local** defaults to `default`, then override with a
   second private fixture's socket before saving. Verify local-only and mixed
   operation. Only test default-server lookup on a disposable default server.
 

@@ -32,8 +32,12 @@ final class SourceSettingsWindow: NSObject, NSWindowDelegate {
             )
             created.title = "Workmux Settings"
             created.isReleasedWhenClosed = false
+            // Let AppKit size the window. SwiftUI's minimum-size probe can
+            // wrap the instructions at near-zero width and demand a very tall window.
+            let content = NSHostingView(rootView: SourceSettingsRootView(model: model))
+            content.sizingOptions = []
+            created.contentView = content
             created.minSize = NSSize(width: 680, height: 520)
-            created.contentView = NSHostingView(rootView: SourceSettingsRootView(model: model))
             created.delegate = self
             created.center()
             window = created
@@ -70,6 +74,13 @@ private struct SourceSettingsRootView: View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Sources").font(.headline)
+                Button("Add Local") { model.editor.add(kind: .local) }
+                Button("Add SSH") { model.editor.add(kind: .ssh) }
+                if model.editor.canUndoRemoval {
+                    Button("Undo Removal") { Task { await model.editor.undoRemoval() } }
+                        .disabled(model.editor.isBusy)
+                }
+                Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(model.editor.sources) { source in
@@ -104,12 +115,6 @@ private struct SourceSettingsRootView: View {
                         }
                     }
                 }
-                Button("Add Local") { model.editor.add(kind: .local) }
-                Button("Add SSH") { model.editor.add(kind: .ssh) }
-                if model.editor.canUndoRemoval {
-                    Button("Undo Removal") { Task { await model.editor.undoRemoval() } }
-                        .disabled(model.editor.isBusy)
-                }
             }
             .padding()
             .frame(width: 200)
@@ -118,8 +123,8 @@ private struct SourceSettingsRootView: View {
                 if model.editor.draft != nil {
                     SourceSettingsForm(model: model)
                 } else {
-                    Text("Connect once").font(.title2)
-                    Text("Add Local to monitor a tmux server on this Mac, or Add SSH to use an existing trusted host alias. Only sources you choose are monitored.")
+                    Text("Add or edit a source").font(.title2)
+                    Text("Choose Add Local for tmux on this Mac or Add SSH for a trusted host alias. Select a saved source to edit it.")
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                 }

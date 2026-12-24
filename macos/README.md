@@ -44,9 +44,11 @@ visuals, recovery and cleanup. Desktop results remain pending until recorded.
 ## Add a source
 
 Open the app from Finder. With no sources, it shows the menu icon and starts
-nothing. Choose **Add Local** or **Add SSH**. Save once; monitoring starts
-immediately and resumes silently on the next launch. A valid but unreachable
-source can be saved. You don't need to edit JSON or run a connection test first.
+nothing. Choose **Add Local** or **Add SSH**. If you already have a source,
+open **Settings…** and choose either button at the top of the **Sources**
+sidebar. Save once; monitoring starts immediately and resumes silently on the
+next launch. A valid but unreachable source can be saved. You don't need to
+edit JSON or run a connection test first.
 
 Install current Workmux and tmux on each **monitored host** and enable the
 sessions you want to see. Both the app and producer must speak protocol 2.
