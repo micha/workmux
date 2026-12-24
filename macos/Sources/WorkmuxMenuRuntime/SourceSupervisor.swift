@@ -13,6 +13,9 @@ struct SourceSupervisionRuntime: Sendable {
     let sleepUntil: @Sendable (Duration) async throws -> Void
     let jitter: @Sendable () -> Double
     let startWatch: @Sendable (ActivityWatchCommand, @escaping @Sendable (ActivitySnapshot) -> Void) -> SourceWatchHandle
+    var resolveSource: @Sendable (LocalSource) async throws -> ActivityWatchCommand = {
+        try await SourceToolResolver().command(for: $0)
+    }
 
     static func continuous() -> Self {
         let clock = ContinuousClock()
@@ -53,6 +56,7 @@ final class SourceSupervisor {
         let connectionID: SourceConnectionID
         let lastReceipt: Duration?
         let termination: LocalWatchTermination?
+        let resolutionFailure: SourceToolResolutionError?
         let failure: SourceFailure
     }
 
@@ -60,7 +64,8 @@ final class SourceSupervisor {
 
     private struct Connection {
         let id: SourceConnectionID
-        let watch: SourceWatchHandle
+        var watch: SourceWatchHandle?
+        var preparation: Task<Void, Never>?
         let delivery: LatestSnapshotDelivery
         var lastReceipt: Duration
     }
@@ -81,10 +86,37 @@ final class SourceSupervisor {
         ) { [weak self] snapshot, receivedAt, missedDeadline in
             self?.receive(snapshot, receivedAt: receivedAt, missedDeadline: missedDeadline, from: id)
         }
-        let watch = runtime.startWatch(source.command) { delivery.offer($0) }
-        connection = Connection(id: id, watch: watch, delivery: delivery, lastReceipt: startedAt)
+        connection = Connection(id: id, delivery: delivery, lastReceipt: startedAt)
         onState(.connecting)
         armDeadline(for: id, at: startedAt + Self.freshnessLimit)
+        if let command = source.command {
+            launchWatch(command, for: id)
+        } else {
+            let runtime = self.runtime
+            let source = self.source
+            connection?.preparation = Task { @MainActor [weak self] in
+                do {
+                    let command = try await runtime.resolveSource(source)
+                    try Task.checkCancellation()
+                    self?.launchWatch(command, for: id)
+                } catch {
+                    let failure = (error as? SourceToolResolutionError)
+                        ?? (error is CancellationError ? .cancelled : .lookupFailed)
+                    self?.failed(id, failure: Self.failure(for: failure), resolutionFailure: failure)
+                }
+            }
+        }
+    }
+
+    private func launchWatch(_ command: ActivityWatchCommand, for id: SourceConnectionID) {
+        guard active, var current = connection, current.id == id else { return }
+        // A resolver returns only after its probe is reaped. The same connection
+        // owns preparation and watch, so they can never overlap as children.
+        let delivery = current.delivery
+        let watch = runtime.startWatch(command) { delivery.offer($0) }
+        current.watch = watch
+        current.preparation = nil
+        connection = current
         Task { @MainActor [weak self, watch] in
             let termination = await watch.waitForTermination()
             self?.failed(id, failure: Self.failure(for: termination.reason), termination: termination)
@@ -104,6 +136,7 @@ final class SourceSupervisor {
         guard active else { return }
         let old = connection
         old?.delivery.deactivate()
+        old?.preparation?.cancel()
         connection = nil
         deadlineTask?.cancel()
         let previous = recoveryTask
@@ -113,7 +146,7 @@ final class SourceSupervisor {
         onState(.connecting)
         recoveryTask = Task { @MainActor [weak self] in
             await previous?.value
-            if let old { _ = await old.watch.cancelAndReap() }
+            if let old { await Self.cleanup(old) }
             guard let self, self.active, self.recoveryID == operationID,
                   !Task.isCancelled else { return }
             self.recoveryTask = nil
@@ -126,6 +159,7 @@ final class SourceSupervisor {
     func deactivate() {
         active = false
         connection?.delivery.deactivate()
+        connection?.preparation?.cancel()
         deadlineTask?.cancel()
         recoveryTask?.cancel()
     }
@@ -134,16 +168,21 @@ final class SourceSupervisor {
         if let stopTask { await stopTask.value; return }
         deactivate()
         let recovery = recoveryTask
-        let watch = connection?.watch
+        let current = connection
         let operation = Task {
             // Recovery may already be reaping a failed child. Cancellation never
             // abandons that await, and a replacement cannot start after deactivate.
             await recovery?.value
-            if let watch { _ = await watch.cancelAndReap() }
+            if let current { await Self.cleanup(current) }
         }
         stopTask = operation
         await operation.value
         connection = nil
+    }
+
+    private static func cleanup(_ connection: Connection) async {
+        await connection.preparation?.value
+        if let watch = connection.watch { _ = await watch.cancelAndReap() }
     }
 
     private func receive(_ snapshot: ActivitySnapshot, receivedAt: Duration,
@@ -206,14 +245,29 @@ final class SourceSupervisor {
         }
     }
 
+    private static func failure(for error: SourceToolResolutionError) -> SourceFailure {
+        switch error {
+        case .workmuxNotFound: return SourceFailure(reason: .workmuxNotFound, recovery: .edit)
+        case .tmuxNotFound: return SourceFailure(reason: .tmuxNotFound, recovery: .edit)
+        case .timedOut: return timeout
+        case .launchFailed: return SourceFailure(reason: .launchFailed, recovery: .edit)
+        case .cancelled: return SourceFailure(reason: .cancelled, recovery: .retry)
+        case .invalidHost: return SourceFailure(reason: .lookupFailed, recovery: .edit)
+        case .lookupFailed, .invalidOutput, .outputTooLarge:
+            return SourceFailure(reason: .lookupFailed, recovery: .retry)
+        }
+    }
+
     private func failed(_ id: SourceConnectionID, failure: SourceFailure,
-                        termination: LocalWatchTermination? = nil) {
+                        termination: LocalWatchTermination? = nil,
+                        resolutionFailure: SourceToolResolutionError? = nil) {
         guard active, let old = connection, old.id == id else { return }
         // Receipt can precede termination even when its UI delivery is queued.
         if old.delivery.deactivate() { consecutiveFailures = 0 }
         lastFailure = FailureObservation(connectionID: id,
                                         lastReceipt: old.delivery.lastReceiptTime,
-                                        termination: termination, failure: failure)
+                                        termination: termination, resolutionFailure: resolutionFailure, failure: failure)
+        old.preparation?.cancel()
         connection = nil
         deadlineTask?.cancel()
         consecutiveFailures = min(consecutiveFailures + 1, 7)
@@ -228,8 +282,8 @@ final class SourceSupervisor {
         let runtime = self.runtime
         let operationID = UUID()
         recoveryID = operationID
-        recoveryTask = Task { @MainActor [weak self, watch = old.watch] in
-            _ = await watch.cancelAndReap()
+        recoveryTask = Task { @MainActor [weak self] in
+            await Self.cleanup(old)
             guard let self, self.active, self.recoveryID == operationID,
                   !Task.isCancelled else { return }
             if !needsIntervention {

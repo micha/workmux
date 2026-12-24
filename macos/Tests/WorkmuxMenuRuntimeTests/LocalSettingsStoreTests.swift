@@ -25,12 +25,13 @@ final class LocalSettingsStoreTests: XCTestCase {
         XCTAssertEqual(source.id, "mac")
         XCTAssertEqual(source.label, "Mac")
         XCTAssertEqual(source.kind, .local)
-        XCTAssertEqual(source.command.executableURL.path, entry["executable"])
-        XCTAssertEqual(source.command.arguments, ["--server=-server ;$(literal)", "agent", "watch", "--json"])
-        XCTAssertEqual(source.command.environment["PATH"], "/private/custom tools ;$/bin:" + LocalSettingsStore.guiPath)
-        XCTAssertEqual(source.command.environment["HOME"], "/private/test home")
-        XCTAssertNil(source.command.environment["TMUX"])
-        XCTAssertNil(source.command.environment["TMUX_PANE"])
+        let command = try XCTUnwrap(source.command)
+        XCTAssertEqual(command.executableURL.path, entry["executable"])
+        XCTAssertEqual(command.arguments, ["--server=-server ;$(literal)", "agent", "watch", "--json"])
+        XCTAssertEqual(command.environment["PATH"], "/private/custom tools ;$/bin:" + LocalSettingsStore.guiPath)
+        XCTAssertEqual(command.environment["HOME"], "/private/test home")
+        XCTAssertNil(command.environment["TMUX"])
+        XCTAssertNil(command.environment["TMUX_PANE"])
     }
 
     func testSocketSelectorAndDeterministicBaselinePath() throws {
@@ -40,8 +41,9 @@ final class LocalSettingsStoreTests: XCTestCase {
         entry["socket"] = "/private/a socket ;$/tmux.sock"
         try fixture.write(["sources": [entry]])
         let source = try XCTUnwrap(fixture.store.load().sources.first)
-        XCTAssertEqual(source.command.arguments, ["--socket=/private/a socket ;$/tmux.sock", "agent", "watch", "--json"])
-        XCTAssertEqual(source.command.environment["PATH"], LocalSettingsStore.guiPath)
+        let command = try XCTUnwrap(source.command)
+        XCTAssertEqual(command.arguments, ["--socket=/private/a socket ;$/tmux.sock", "agent", "watch", "--json"])
+        XCTAssertEqual(command.environment["PATH"], LocalSettingsStore.guiPath)
     }
 
     func testSSHOnlyConfigurationNeedsNoLocalWorkmuxOrTmuxInstallation() throws {
@@ -56,15 +58,46 @@ final class LocalSettingsStoreTests: XCTestCase {
         try fixture.write(["sources": [entry]])
         let source = try XCTUnwrap(fixture.store.load().sources.first)
         XCTAssertEqual(source.kind, .ssh)
-        XCTAssertEqual(source.command.executableURL.path, "/usr/bin/ssh")
-        XCTAssertEqual(Array(source.command.arguments.suffix(3)), [
+        let command = try XCTUnwrap(source.command)
+        XCTAssertEqual(command.executableURL.path, "/usr/bin/ssh")
+        XCTAssertEqual(Array(command.arguments.suffix(3)), [
             "--", "trusted-vm", "'/remote/not-installed-here/workmux' '--server=default' 'agent' 'watch' '--json'"
         ])
-        XCTAssertEqual(source.command.environment["PATH"], LocalSettingsStore.guiPath)
-        XCTAssertEqual(source.command.environment["HOME"], "/private/test home")
-        XCTAssertEqual(source.command.environment["SSH_AUTH_SOCK"], "/private/test agent")
-        XCTAssertNil(source.command.environment["TMUX"])
-        XCTAssertNil(source.command.environment["TMUX_PANE"])
+        XCTAssertEqual(command.environment["PATH"], LocalSettingsStore.guiPath)
+        XCTAssertEqual(command.environment["HOME"], "/private/test home")
+        XCTAssertEqual(command.environment["SSH_AUTH_SOCK"], "/private/test agent")
+        XCTAssertNil(command.environment["TMUX"])
+        XCTAssertNil(command.environment["TMUX_PANE"])
+    }
+
+    func testAutomaticUnreachableSSHSettingsRoundTripWithoutProbingOrInventingPaths() throws {
+        let fixture = try SettingsFixture(environment: ["PATH": "/untrusted/local/path"])
+        let entry = ["id": "vm", "label": "VM", "kind": "ssh", "host": "unreachable-vm", "server": "default"]
+        try fixture.write(["sources": [entry]])
+        let source = try XCTUnwrap(fixture.store.load().sources.first)
+        XCTAssertNil(source.settings.executable)
+        XCTAssertNil(source.settings.tmuxDirectory)
+        XCTAssertNil(source.command)
+        XCTAssertEqual(source.environment["PATH"], LocalSettingsStore.guiPath)
+        let saved = try fixture.store.save(settings: [source.settings])
+        XCTAssertEqual(try fixture.store.load(), saved)
+        let document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture.url)) as? [String: Any])
+        let entries = try XCTUnwrap(document["sources"] as? [[String: Any]])
+        XCTAssertNil(entries[0]["executable"])
+        XCTAssertNil(entries[0]["tmuxDirectory"])
+    }
+
+    func testRemoteTmuxDirectoryAffectsOnlyQuotedRemotePATH() throws {
+        let fixture = try SettingsFixture()
+        let entry = ["id": "vm", "label": "VM", "kind": "ssh", "host": "devbox",
+                     "executable": "/remote/workmux", "server": "default", "tmuxDirectory": "/remote/tmux tools/bin"]
+        try fixture.write(["sources": [entry]])
+        let source = try XCTUnwrap(fixture.store.load().sources.first)
+        let command = try XCTUnwrap(source.command)
+        XCTAssertEqual(command.environment["PATH"], LocalSettingsStore.guiPath)
+        let operation = "PATH='/remote/tmux tools/bin':\"$PATH\" '/remote/workmux' '--server=default' 'agent' 'watch' '--json'"
+        let quoted = "'" + operation.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        XCTAssertEqual(command.arguments.last, "/bin/sh -c " + quoted)
     }
 
     func testMixedSourcesPreserveOrderAndQuoteRemotePathsWithoutChangingLocalArguments() throws {
@@ -77,8 +110,8 @@ final class LocalSettingsStoreTests: XCTestCase {
         let sources = try fixture.store.load().sources
         XCTAssertEqual(sources.map(\.id), ["mac", "vm"])
         XCTAssertEqual(sources.map(\.kind), [.local, .ssh])
-        XCTAssertEqual(sources[0].command.arguments, ["--server=default", "agent", "watch", "--json"])
-        XCTAssertEqual(sources[1].command.arguments.last,
+        XCTAssertEqual(try XCTUnwrap(sources[0].command).arguments, ["--server=default", "agent", "watch", "--json"])
+        XCTAssertEqual(try XCTUnwrap(sources[1].command).arguments.last,
             "'/remote/tools '\\''quoted'\\'' ;$/workmux' '--socket=/run/a socket ;$.sock' 'agent' 'watch' '--json'")
     }
 
@@ -108,7 +141,7 @@ final class LocalSettingsStoreTests: XCTestCase {
             { $0["socket"] = "/run/tmux.sock" },
             { $0.removeValue(forKey: "server"); $0["socket"] = "relative/socket" },
             { $0["server"] = "default\nother" },
-            { $0["tmuxDirectory"] = "/remote/bin" }
+            { $0["tmuxDirectory"] = "/remote/one:/remote/two" }
         ]
         for mutate in mutations {
             var invalid = remote
@@ -205,21 +238,10 @@ final class LocalSettingsStoreTests: XCTestCase {
         XCTAssertThrowsError(try fixture.store.load()) { XCTAssertEqual($0 as? LocalSettingsError, .tooManySources) }
     }
 
-    func testOpenSettingsCreatesOnlyEmptyFileAndPreservesEdits() throws {
-        let fixture = try SettingsFixture()
-        try fixture.store.createIfMissing()
-        XCTAssertEqual(try fixture.store.load().sources, [])
-        let edited = Data("edited invalid settings".utf8)
-        try edited.write(to: fixture.url)
-        try fixture.store.createIfMissing()
-        XCTAssertEqual(try Data(contentsOf: fixture.url), edited)
-    }
-
     func testDirectoryAtSettingsPathIsUnreadableAndNotReplaced() throws {
         let fixture = try SettingsFixture()
         try FileManager.default.createDirectory(at: fixture.url, withIntermediateDirectories: false)
         XCTAssertThrowsError(try fixture.store.load()) { XCTAssertEqual($0 as? LocalSettingsError, .unreadable) }
-        try fixture.store.createIfMissing()
         XCTAssertTrue((try fixture.url.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true)
     }
 }

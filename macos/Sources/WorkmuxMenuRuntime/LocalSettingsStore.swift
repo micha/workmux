@@ -10,7 +10,6 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
     case duplicateID
     case duplicateLabel
     case tooManySources
-    case cannotCreate
     case cannotSave
 
     public var userMessage: String {
@@ -18,11 +17,10 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
         case .unreadable: return "Settings could not be read. The active configuration was kept."
         case .tooLarge: return "Settings exceed the 1 MiB limit. The active configuration was kept."
         case .invalidFormat: return "Settings must be a JSON object with a sources array and supported fields only. The active configuration was kept."
-        case .invalidSource: return "Each source needs an ID, label, supported kind, absolute executable, and exactly one server or absolute socket selector. SSH needs a trusted host alias; tmuxDirectory is local-only. The active configuration was kept."
+        case .invalidSource: return "Each source needs an ID, label, supported kind, and exactly one server or absolute socket selector. Optional tool paths must be absolute. SSH needs a trusted host alias. The active configuration was kept."
         case .duplicateID: return "Source IDs must be unique. The active configuration was kept."
         case .duplicateLabel: return "Source labels must be unique. The active configuration was kept."
         case .tooManySources: return "Settings allow at most 64 sources. The active configuration was kept."
-        case .cannotCreate: return "The settings file could not be created or opened."
         case .cannotSave: return "Settings could not be saved. The active configuration was kept."
         }
     }
@@ -35,15 +33,26 @@ public enum SourceKind: String, Codable, Equatable, Sendable {
 
 public struct LocalSource: Equatable, Sendable {
     public let settings: SourceSettings
-    public let command: ActivityWatchCommand
+    /// Nil preserves automatic tool intent; each connection attempt resolves it
+    /// afresh. An explicit executable bypasses discovery, including scripts.
+    public let command: ActivityWatchCommand?
+    public let environment: [String: String]
 
     public var id: String { settings.id }
     public var label: String { settings.label }
     public var kind: SourceKind { settings.kind }
 
-    public init(settings: SourceSettings, command: ActivityWatchCommand) {
+    public init(settings: SourceSettings, command: ActivityWatchCommand?, environment: [String: String]? = nil) {
         self.settings = settings
         self.command = command
+        self.environment = environment ?? command?.environment ?? [:]
+    }
+
+    func hasSameConnection(as other: LocalSource) -> Bool {
+        settings.kind == other.settings.kind && settings.executable == other.settings.executable
+            && settings.server == other.settings.server && settings.socket == other.settings.socket
+            && settings.tmuxDirectory == other.settings.tmuxDirectory && settings.host == other.settings.host
+            && environment == other.environment
     }
 }
 
@@ -130,7 +139,8 @@ public struct LocalSettingsStore: Sendable {
         var sources: [LocalSource] = []
         for entry in settings {
             let kind = entry.kind
-            guard validLabel(entry.id), validLabel(entry.label), absolutePath(entry.executable),
+            guard validLabel(entry.id), validLabel(entry.label),
+                  entry.executable.map(absolutePath) ?? true,
                   (entry.server != nil) != (entry.socket != nil) else {
                 throw LocalSettingsError.invalidSource
             }
@@ -140,46 +150,55 @@ public struct LocalSettingsStore: Sendable {
             if let socket = entry.socket, !absolutePath(socket) {
                 throw LocalSettingsError.invalidSource
             }
+            if let directory = entry.tmuxDirectory,
+               !absolutePath(directory) || directory.contains(":") {
+                throw LocalSettingsError.invalidSource
+            }
             switch kind {
             case .local:
                 guard entry.host == nil else { throw LocalSettingsError.invalidSource }
-                if let directory = entry.tmuxDirectory,
-                   !absolutePath(directory) || directory.contains(":") {
-                    throw LocalSettingsError.invalidSource
-                }
             case .ssh:
-                guard entry.host != nil, entry.tmuxDirectory == nil else {
-                    throw LocalSettingsError.invalidSource
-                }
+                guard entry.host != nil else { throw LocalSettingsError.invalidSource }
             }
             guard ids.insert(entry.id).inserted else { throw LocalSettingsError.duplicateID }
             guard labels.insert(entry.label).inserted else { throw LocalSettingsError.duplicateLabel }
             var childEnvironment = environment
-            childEnvironment["PATH"] = entry.tmuxDirectory.map { $0 + ":" + Self.guiPath } ?? Self.guiPath
+            childEnvironment["PATH"] = kind == .local
+                ? entry.tmuxDirectory.map { $0 + ":" + Self.guiPath } ?? Self.guiPath : Self.guiPath
             // Do not let a Finder/terminal launch select an implicit tmux server.
             childEnvironment.removeValue(forKey: "TMUX")
             childEnvironment.removeValue(forKey: "TMUX_PANE")
             let selector: ActivityWatchCommand.Selector
             if let server = entry.server { selector = .server(server) }
             else { selector = .socket(entry.socket!) }
-            let command: ActivityWatchCommand
+            let command: ActivityWatchCommand?
             do {
-                switch kind {
-                case .local:
-                    command = try ActivityWatchCommand(
-                        executableURL: URL(fileURLWithPath: entry.executable),
-                        selector: selector, environment: childEnvironment
-                    )
-                case .ssh:
-                    command = try ActivityWatchCommand(
-                        sshHost: entry.host!, remoteExecutable: entry.executable,
-                        selector: selector, environment: childEnvironment
-                    )
+                // Validate the chosen alias even when automatic tools are not
+                // available yet. Constructing this fixed probe never runs it.
+                if kind == .ssh {
+                    _ = try ToolResolutionCommand(sshHost: entry.host!, tools: [.workmux], environment: childEnvironment)
+                }
+                if let executable = entry.executable {
+                    switch kind {
+                    case .local:
+                        command = try ActivityWatchCommand(
+                            executableURL: URL(fileURLWithPath: executable),
+                            selector: selector, environment: childEnvironment
+                        )
+                    case .ssh:
+                        command = try ActivityWatchCommand(
+                            sshHost: entry.host!, remoteExecutable: executable,
+                            selector: selector, environment: childEnvironment,
+                            tmuxDirectory: entry.tmuxDirectory
+                        )
+                    }
+                } else {
+                    command = nil
                 }
             } catch {
                 throw LocalSettingsError.invalidSource
             }
-            sources.append(LocalSource(settings: entry, command: command))
+            sources.append(LocalSource(settings: entry, command: command, environment: childEnvironment))
         }
         _ = try encoded(settings: settings)
         return LocalSourceConfiguration(sources: sources)
@@ -223,26 +242,6 @@ public struct LocalSettingsStore: Sendable {
         return data
     }
 
-    /// Used only by the explicit Open Settings action. Never replace an existing
-    /// file (including an edited or invalid one), even if another writer races us.
-    public func createIfMissing() throws {
-        do {
-            // lstat-style attributes also preserve a dangling settings symlink.
-            if (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil { return }
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            do {
-                try Data("{\n  \"sources\": []\n}\n".utf8).write(to: url, options: .withoutOverwriting)
-            } catch let error as NSError where error.domain == NSCocoaErrorDomain
-                && error.code == CocoaError.fileWriteFileExists.rawValue {
-                return
-            }
-        } catch {
-            throw LocalSettingsError.cannotCreate
-        }
-    }
-
     private func validLabel(_ value: String) -> Bool {
         !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
             && !value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
@@ -272,13 +271,13 @@ public struct SourceSettings: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var label: String
     public var kind: SourceKind
-    public var executable: String
+    public var executable: String?
     public var server: String?
     public var socket: String?
     public var tmuxDirectory: String?
     public var host: String?
 
-    public init(id: String, label: String, kind: SourceKind, executable: String,
+    public init(id: String, label: String, kind: SourceKind, executable: String? = nil,
                 server: String? = nil, socket: String? = nil,
                 tmuxDirectory: String? = nil, host: String? = nil) {
         self.id = id
@@ -302,7 +301,8 @@ public struct SourceSettings: Codable, Equatable, Sendable, Identifiable {
             throw LocalSettingsError.invalidSource
         }
         kind = decodedKind
-        executable = try container.decode(String.self, forKey: Key("executable"))
+        executable = container.contains(Key("executable"))
+            ? try container.decode(String.self, forKey: Key("executable")) : nil
         // Present-but-null selectors are mistakes, not an omitted selector.
         if container.contains(Key("server")) {
             server = try container.decode(String.self, forKey: Key("server"))

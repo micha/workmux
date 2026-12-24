@@ -263,20 +263,12 @@ final class LocalMenuControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testMissingSettingsIsSetupOnlyAndCreatedOnlyByOpenSettingsAction() async throws {
+    func testMissingSettingsIsSetupOnlyAndDoesNotWriteOrStartWatchers() async throws {
         let harness = try RuntimeTestHarness()
         let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL))
         await controller.reload()
         XCTAssertEqual(controller.presentation.state, .noSources)
         XCTAssertFalse(FileManager.default.fileExists(atPath: harness.settingsURL.path))
-        var opened: URL?
-        controller.openSettings { opened = $0; return true }
-        XCTAssertEqual(opened, harness.settingsURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: harness.settingsURL.path))
-        await controller.reload()
-        XCTAssertEqual(controller.presentation.state, .noSources)
-        controller.openSettings { _ in false }
-        XCTAssertNotNil(controller.presentation.notice)
         await controller.shutdown()
     }
 

@@ -21,11 +21,13 @@ final class SourceSettingsSaveTests: XCTestCase {
         XCTAssertEqual(try fixture.store.load(), candidate)
         XCTAssertEqual(candidate.sources.map(\.id), ["local", "ssh"])
         XCTAssertEqual(candidate.sources.map(\.kind), [.local, .ssh])
-        XCTAssertEqual(candidate.sources[0].command.environment["PATH"],
+        let localCommand = try XCTUnwrap(candidate.sources[0].command)
+        let sshCommand = try XCTUnwrap(candidate.sources[1].command)
+        XCTAssertEqual(localCommand.environment["PATH"],
                        "/private/custom tools/bin:" + LocalSettingsStore.guiPath)
-        XCTAssertNil(candidate.sources[0].command.environment["TMUX"])
-        XCTAssertNil(candidate.sources[0].command.environment["TMUX_PANE"])
-        XCTAssertEqual(candidate.sources[1].command.executableURL.path, "/usr/bin/ssh")
+        XCTAssertNil(localCommand.environment["TMUX"])
+        XCTAssertNil(localCommand.environment["TMUX_PANE"])
+        XCTAssertEqual(sshCommand.executableURL.path, "/usr/bin/ssh")
         let data = try Data(contentsOf: fixture.url)
         let document = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(document.keys), ["sources"])
@@ -64,7 +66,7 @@ final class SourceSettingsSaveTests: XCTestCase {
             { $0.tmuxDirectory = "/one:/two" },
             { $0.host = "not-local" },
             { $0.kind = .ssh; $0.host = "-option" },
-            { $0.kind = .ssh; $0.host = "devbox"; $0.tmuxDirectory = "/not-remote" }
+            { $0.kind = .ssh; $0.host = "devbox"; $0.tmuxDirectory = "/remote/one:/remote/two" }
         ]
         for mutate in mutations {
             var invalid = fixture.local
