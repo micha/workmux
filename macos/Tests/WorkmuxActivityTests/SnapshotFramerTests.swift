@@ -59,7 +59,11 @@ final class SnapshotFramerTests: XCTestCase {
         let badLines: [(Data, SnapshotError)] = [
             (Data([10]), .invalidSnapshot),
             (Data("not JSON\n".utf8), .invalidSnapshot),
-            (Data([0xFF, 10]), .invalidUTF8)
+            (Data([0xFF, 10]), .invalidUTF8),
+            (try fixtureData("invalid/old-version"), .unsupportedVersion(1)),
+            (try fixtureData("invalid/future-version"), .unsupportedVersion(3)),
+            (try fixtureData("invalid/duplicate-agent"), .duplicateLocation),
+            (try fixtureData("invalid/duplicate-alert"), .duplicateLocation)
         ]
         for (wire, expected) in badLines {
             var framer = SnapshotFramer()
@@ -75,17 +79,25 @@ final class SnapshotFramerTests: XCTestCase {
         }
     }
 
-    func testMalformedLaterLineRejectsTheWholeReadWithoutPartialDelivery() throws {
-        var framer = SnapshotFramer()
-        let read = try fixtureData("empty") + Data("malformed\n".utf8)
-        XCTAssertThrowsError(try framer.append(read)) { error in
-            XCTAssertEqual(error as? SnapshotError, .invalidSnapshot)
-        }
-        XCTAssertThrowsError(try framer.append(fixtureData("empty"))) { error in
-            XCTAssertEqual(error as? SnapshotError, .invalidSnapshot)
-        }
-        XCTAssertThrowsError(try framer.finish()) { error in
-            XCTAssertEqual(error as? SnapshotError, .invalidSnapshot)
+    func testInvalidLaterLineRejectsTheWholeReadWithoutPartialDelivery() throws {
+        let invalid: [(Data, SnapshotError)] = [
+            (Data("malformed\n".utf8), .invalidSnapshot),
+            (Data([0xFF, 10]), .invalidUTF8),
+            (try fixtureData("invalid/future-version"), .unsupportedVersion(3)),
+            (try fixtureData("invalid/duplicate-alert"), .duplicateLocation)
+        ]
+        for (wire, expected) in invalid {
+            var framer = SnapshotFramer()
+            let read = try fixtureData("working") + fixtureData("empty") + wire
+            XCTAssertThrowsError(try framer.append(read)) { error in
+                XCTAssertEqual(error as? SnapshotError, expected)
+            }
+            XCTAssertThrowsError(try framer.append(fixtureData("empty"))) { error in
+                XCTAssertEqual(error as? SnapshotError, expected)
+            }
+            XCTAssertThrowsError(try framer.finish()) { error in
+                XCTAssertEqual(error as? SnapshotError, expected)
+            }
         }
     }
 
