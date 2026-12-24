@@ -24,6 +24,7 @@ let package = Package(
             dependencies: ["WorkmuxMenuUI", "WorkmuxMenuPresentation", "WorkmuxMenuRuntime"]
         ),
         .testTarget(name: "WorkmuxActivityTests", dependencies: ["WorkmuxActivity"]),
+        .testTarget(name: "WorkmuxMenuUITests", dependencies: ["WorkmuxMenuUI"]),
         .testTarget(
             name: "WorkmuxMenuPresentationTests",
             dependencies: ["WorkmuxActivity", "WorkmuxMenuPresentation"]

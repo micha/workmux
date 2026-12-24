@@ -94,8 +94,10 @@ start_fixture && report working
 
 ## 3. Verify the closed item
 
-Wait a few seconds **after each command** with the menu closed. In the table,
-only the suffix after the existing app icon is shown. Then repeat with the menu
+Wait a few seconds **after each command** with the menu closed. Verify the
+robot itself remains visible both with activity and after the last glyph
+disappears. A visible triangle alone does not pass. The table shows only the
+suffix after the robot. Then repeat with the menu
 open and compare locations, counts and colors. Opening it must not select a
 tmux pane, change native alerts or send notifications.
 

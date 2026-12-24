@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WorkmuxActivity
 import WorkmuxMenuPresentation
@@ -23,7 +24,7 @@ public struct WorkmuxMenuLabel: View {
 
     public var body: some View {
         HStack(spacing: 4) {
-            LucideBot()
+            Image(nsImage: Self.botImage)
             if !presentation.menuBarText.isEmpty {
                 Text(verbatim: presentation.menuBarText)
                     .monospacedDigit()
@@ -34,32 +35,41 @@ public struct WorkmuxMenuLabel: View {
         .accessibilityIdentifier("workmux.menu-bar-label")
         .help(Text(verbatim: presentation.accessibilityLabel))
     }
-}
 
-/// Lucide Bot, drawn in its 24-unit view box. See Resources/Lucide-ISC.txt.
-@MainActor
-private struct LucideBot: View {
-    var body: some View {
-        let scale: CGFloat = 0.8
-        Path { path in
-            path.move(to: CGPoint(x: 12, y: 8))
-            path.addLine(to: CGPoint(x: 12, y: 4))
-            path.addLine(to: CGPoint(x: 8, y: 4))
-            path.addRoundedRect(in: CGRect(x: 4, y: 8, width: 16, height: 12),
-                                cornerSize: CGSize(width: 2, height: 2), style: .circular)
+    // MenuBarExtra can omit a custom Shape, leaving an empty label when idle.
+    // Give it an Image and let the menu bar tint the template for each appearance.
+    // Lucide Bot uses a 24-unit, top-left-origin view box (Resources/Lucide-ISC.txt).
+    static let botImage: NSImage = {
+        let image = NSImage(size: NSSize(width: 19, height: 19), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.translateBy(x: rect.minX, y: rect.minY)
+            context.scaleBy(x: rect.width / 24, y: rect.height / 24)
+            context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            context.setLineWidth(2)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+
+            context.move(to: CGPoint(x: 12, y: 8))
+            context.addLine(to: CGPoint(x: 12, y: 4))
+            context.addLine(to: CGPoint(x: 8, y: 4))
+            context.addPath(CGPath(roundedRect: CGRect(x: 4, y: 8, width: 16, height: 12),
+                                   cornerWidth: 2, cornerHeight: 2, transform: nil))
             for x: CGFloat in [2, 20] {
-                path.move(to: CGPoint(x: x, y: 14))
-                path.addLine(to: CGPoint(x: x + 2, y: 14))
+                context.move(to: CGPoint(x: x, y: 14))
+                context.addLine(to: CGPoint(x: x + 2, y: 14))
             }
             for x: CGFloat in [9, 15] {
-                path.move(to: CGPoint(x: x, y: 13))
-                path.addLine(to: CGPoint(x: x, y: 15))
+                context.move(to: CGPoint(x: x, y: 13))
+                context.addLine(to: CGPoint(x: x, y: 15))
             }
+            context.strokePath()
+            return true
         }
-        .applying(CGAffineTransform(scaleX: scale, y: scale))
-        .stroke(style: StrokeStyle(lineWidth: 2 * scale, lineCap: .round, lineJoin: .round))
-        .frame(width: 24 * scale, height: 24 * scale)
-    }
+        image.isTemplate = true
+        return image
+    }()
 }
 
 @MainActor
