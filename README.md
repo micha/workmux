@@ -104,7 +104,7 @@ bind-key W run-shell -b 'workmux --socket "#{socket_path}" enable --pane "#{pane
 # bind-key Right next-window
 # bind-key s run-shell -b 'workmux --socket "#{socket_path}" sidebar toggle-focus --pane "#{pane_id}"'
 
-# Agent attention/finished indicators need native alerts; monitor-bell defaults on.
+# Settled runs classify native alerts; live questions need no bell.
 # set -g monitor-bell on
 
 # Optional: desktop notifications from installed agent integrations.
@@ -375,16 +375,22 @@ does not break navigation. Idle non-team agents and ordinary windows without
 alerts are hidden. Reserved or exited team panes are not shown as idle agents;
 clearing team assignments removes their idle rows without stopping their processes.
 
-**Attention and finished states require a pending tmux alert.** Clearing the alert
-hides non-team rows and returns live team members to their idle appearance;
-working agents remain visible without an alert. Other native alerts appear when
-there is no applicable agent state, including alongside idle team members.
-Workmux preserves tmux's normal alert monitoring and clearing behavior.
+**A blocking question stays visible until it closes.** During a run, the red
+triangle replaces that pane's heart, even in the selected window. Selecting the
+window, clearing an alert or opening the Mac menu doesn't answer the question.
+An idle selector or a question in the final reply isn't a waiting agent.
+
+A settled run is different. While a tmux alert is pending, a completed run
+shows green and an error or interruption shows red. Clearing the alert hides
+those rows or returns verified teammates to idle. The last outcome remains
+until the next run, reset or publisher exit, so a later alert can reveal it
+again. This doesn't identify which pane caused the alert. An otherwise
+unclassified alert shows amber, even alongside idle teammates. Workmux doesn't
+change tmux's alert monitoring or clearing behavior.
 
 Install the [Pi extension](#optional-pi-integration) for automatic reports.
-Agent states are explicitly reported, not guessed from running commands; stale
-reports are ignored when the integration supplies a process ID. Native tmux
-alerts need no integration, but their monitoring settings remain your responsibility.
+Activity comes from explicit reports, never from pane contents or command
+names. Native tmux alerts need no integration.
 
 ### Closing windows and sessions
 
@@ -792,10 +798,17 @@ Outside tmux, or if its lookup fails, the location is `Pi (DIRECTORY)` using the
 working directory's basename. Notification text is sanitized and limited to 240
 characters. Location lookups never delay the native bell or blocking dialogs.
 
-Pi reports working during a run, attention while a blocking input dialog is open,
-and finished after retries and queued continuations settle. Closing a dialog
-returns to working; errors and interruptions report attention. Reloading restores
-a running agent's state and clears an idle one.
+During a run Pi reports working, or waiting while a blocking extension dialog
+is open. Closing the dialog shows the current phase. Pi reports the final
+outcome only after retries and queued continuations settle. Each publisher
+owns its report; a late shutdown cannot clear a replacement's activity.
+
+Pi renews active reports about every 15 seconds. After 45 seconds without a
+successful update Workmux stops counting that activity, even if Pi is still
+running. Verified team membership is independent. A later successful update
+restores the current state. Idle and settled reports need no periodic renewal.
+A short prompt can open and close between samples and still ring the bell
+and trigger a desktop notification attempt.
 
 Desktop notifications default to `auto`: ordinary Pi sessions notify for blocking
 dialogs and every settled run; verified live Workmux team members (including the
@@ -818,9 +831,9 @@ The policy controls only OSC 9 desktop notifications: native tmux bells and side
 activity reports remain unchanged. `/workmux-notify-test` bypasses the policy for
 diagnostics.
 
-A question in final reply text still counts as finished: the extension does not
-interpret prose, and finished does not imply success. Reporting and notifications
-are inactive in non-interactive/RPC mode. Reporting failures do not stop the agent.
+Writing OSC 9 is a request to the terminal, not proof that a banner appeared.
+Reporting and notifications are inactive in non-interactive/RPC mode. A failed
+report doesn't stop the agent.
 
 ### Reload or restart Pi panes from tmux
 
@@ -920,21 +933,21 @@ Report activity explicitly from a tmux content pane:
 
 ```sh
 workmux agent state working
-workmux agent state attention
-workmux agent state finished
-workmux agent state idle       # Clear the report
+workmux agent state waiting      # Blocking question, even without a bell
+workmux agent state working      # Answered; work continues
+workmux agent state completed    # Or error / interrupted
+workmux agent state idle         # Clear the manual report
 ```
 
-Use `--pane PANE_ID` to target a pane and `--pid PID` to tie the report to the
-agent's lifetime. Only enabled sessions display reports. Working shows without
-an alert; attention and finished also require a bell or another monitored tmux
-alert. The Pi extension sends the bell automatically. Each pane has one
-report; the window's indicator aggregates its agents. Optional absolute `--root`
-metadata does not change sidebar placement.
+Use `--pane PANE_ID` to target a content pane and `--pid PID` to tie a report
+to a process's lifetime. Only enabled sessions display activity. Manual reports
+need no renewal. They don't ring a bell or replace a live Pi publisher. An outcome
+classifies a pending native alert; it doesn't create one. Each pane has one
+report, while the window indicator shows only its highest-priority state.
 
 ### Machine-readable activity snapshots
 
-Read the visible agent rows on a tmux server without a source pane, running
+Read activity on a tmux server without a source pane, running
 sidebar, or attached client:
 
 ```sh
@@ -964,27 +977,31 @@ quietly with exit 0. If a complete frame cannot be written within three seconds,
 the watcher exits nonzero rather than queueing snapshots indefinitely; the final
 line can be incomplete on an interrupted or failed write.
 
-Output is one compact UTF-8 JSON object followed by LF, with `version: 1` and an
-`agents` array. Each row contains `session_id`, `session_name`, `window_id`,
-`window_index`, `window_name`, `pane_id`, `pane_index`, `title`, `state`, and
-`team_context`. Pane index, title, and context can be null; context is a
-percentage. States are `attention`, `working`, `finished`, and verified team
-`idle`. Rows follow sidebar order, preserving each linked session/window/pane
-location. IDs are scoped to the running server; names and indexes are labels.
-Control characters in names and titles are replaced with spaces; labels may
-still contain sensitive information. Output excludes process IDs, directories,
-Git data, and terminal contents.
+Every frame is a complete UTF-8 JSON object followed by LF. For example, a
+reachable server with no reports, verified team members or alerts might send:
 
-This is a live sidebar mirror, not a persistent inbox. Working is visible without
-an alert; attention and finished require a pending native tmux alert. Clearing
-that alert removes a passive row or returns a verified team member to idle.
-A prompt in a selected window can therefore go uncounted even when your terminal
-is in the background. Finished does not mean success. Unrelated native alerts
-and activity in sessions not enabled for Workmux are excluded.
+```json
+{"version":2,"server_id":"1234567890abcdef1234567890abcdef","agents":[],"alerts":[]}
+```
 
-A reachable server with no visible agents returns `{"version":1,"agents":[]}`.
-A missing server, timeout, failed query, or snapshot larger than 4 MiB before LF
-instead exits nonzero with a diagnostic on stderr and no snapshot for the failed
+- Replace the entire snapshot. Scope IDs to the current connection and opaque
+  `server_id`, which changes when tmux restarts. Only enabled sessions appear.
+  Keep linked locations; count each pane once per source. Labels can change.
+- `agents` contains pane facts (`phase`, `settlement`, `health`, `role`,
+  `team_context`) and the host's projected `state`: `attention`, `working`,
+  `finished`, `idle`, or null for no sidebar row. Use `state` for display, not
+  array length or raw phase. A stale publisher isn't a failed connection.
+- `alerts` contains pending session/window locations. Show an amber row only
+  when `visible` is true. A working agent or visible settlement can mask an
+  alert without clearing it. A window alert is never another agent.
+
+See the [field definitions and example frames](tests/fixtures/activity/README.md#public-protocol).
+Names and titles have control characters replaced by spaces but can still be
+sensitive. The protocol excludes process IDs, ownership metadata, directories
+and terminal contents. It carries current state, not notification events.
+
+A missing server, timeout, failed query or snapshot over 4 MiB before LF
+causes a nonzero exit with a diagnostic on stderr and no frame for the failed
 sample. `watch` stops on these errors rather than emitting an empty snapshot or
 reconnecting. Queries are also bounded to three seconds and 16 MiB of raw tmux
 output, so an unusually large or slow server can fail even when the public
@@ -992,14 +1009,17 @@ snapshot would fit.
 
 ### Optional macOS menu bar
 
-The native, menu-only app can monitor explicitly configured local servers and
-trusted hosts over SSH without attaching a terminal. It starts no monitoring
-until you add sources and retries unavailable sources independently. SSH-only
-monitoring needs neither Workmux nor tmux on the Mac. See the
-[macOS app guide](macos/README.md) for a reviewed build, settings, remote setup
-and current limitations. Use the [desktop acceptance checklist](macos/ACCEPTANCE.md)
-for isolated remote-only, local/mixed and lifecycle checks. Development archives
-are unsigned.
+The [menu app](macos/README.md) shows the app icon, then each present
+category once: `♥` working, `▲` attention or a visible native alert, `✓`
+finished. `? N` counts unavailable sources separately. Open the menu for
+counts and locations. It doesn't attach to tmux or send desktop notifications.
+
+Choose **Add Local** or **Add SSH** to monitor a server. SSH-only monitoring
+needs neither Workmux nor tmux on the Mac. Update the app and monitored
+hosts together for protocol 2. On each host, update Workmux, run
+`workmux pi install` if using Pi, `/reload` those Pi sessions, and run
+`workmux sidebar reload` on each enabled server. Development archives are
+unsigned.
 
 ### Terminal setup
 

@@ -90,8 +90,9 @@ workmux --socket PATH agent publish VALUE --pane %N --server-pid N --pid N --ins
   Do not treat reused PIDs or a respawned pane as the same publisher.
 - Exit code 0 and exactly `accepted` plus LF acknowledge application. Reject
   stale/invalid commands with nonzero exit and no success marker. The extension
-  checks code, timeout/kill, truncation and marker. Bound calls (2 seconds),
-  keep one in flight and only the newest pending value. No unbounded retries.
+  checks code, timeout/kill, truncation and marker. Use a 2-second Pi execution
+  timeout (process cleanup may take longer). Keep one in flight and only the
+  newest pending value. No unbounded retries.
   Renew working/waiting every 15 s; stale at age **>= 45 s** by host clock.
   No idle or settlement timer. A fresh update can recover without replay.
 - Manual `agent state` uses the same values except `exit`; `idle` clears. No

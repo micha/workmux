@@ -167,12 +167,15 @@ Baseline at `a82e032`, Linux, tmux 3.8, Node 24.22.2: **reproduced** the
 visibility loss on a private detached server. The selected window had only
 `*` in its flags. A working report gave one working agent; replacing it with
 the attention report used by Pi's prompt handler gave an empty v1 list. The
-existing Node fixture passed 212 checks, including the active prompt → attention
-mapping. This isolates host filtering, not a real questionnaire or terminal
-banner. **Pending:** the original missed desktop notification, an actual open
-questionnaire across the full stack, and the reported closed-item rendering
-failure on macOS. No common cause established. The synthetic examples replace
-v1 directly; the old Swift consumer is not expected to pass them before M5.
+existing Node fixture passed 212 checks. A follow-up with Pi 1.10.0 and an
+offline virtual model reproduced this with a **real blocking extension
+selector**. With the prompt still open, selecting the window cleared its bell
+and removed both the v1 wire row and sidebar triangle. Answering restored
+working. Pi made one OSC 9 write attempt and rang once before the answer.
+**Pending:** the original missed desktop banner and reported closed-item
+rendering failure on macOS. No common cause established. The synthetic
+examples replace v1 directly; the old Swift consumer is not expected to pass
+them before M5.
 
 ### M1 — Separate host facts from visible rows
 
