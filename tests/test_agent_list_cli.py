@@ -31,20 +31,20 @@ class AgentListCliTests(unittest.TestCase):
             output = io.BytesIO()
             with self.subTest(selector=selector, environment=environment), \
                     patch.dict(os.environ, environment, clear=True), patch("workmux.cli.Tmux") as tmux, \
-                    patch("workmux.activity.agent_snapshot", return_value={"version": 1, "agents": []}) as sample, \
+                    patch("workmux.activity.agent_snapshot", return_value={"version": 2, "server_id": "test", "agents": [], "alerts": []}) as sample, \
                     patch("sys.stdout", SimpleNamespace(buffer=output)):
                 self.assertEqual(main([*selector, "agent", "list", "--json"]), 0)
             tmux.assert_called_once_with(server=server, socket=socket, start_server=False)
             sample.assert_called_once_with(tmux.return_value)
             tmux.return_value.report_agent_state.assert_not_called()
-            self.assertEqual(output.getvalue(), b'{"version":1,"agents":[]}\n')
+            self.assertEqual(output.getvalue(), b'{"version":2,"server_id":"test","agents":[],"alerts":[]}\n')
 
     def test_snapshot_and_encoding_errors_emit_no_output(self):
         for failure in ("sample", "encoding"):
             output, errors = io.BytesIO(), io.StringIO()
             with self.subTest(failure=failure), patch.dict(os.environ, {}, clear=True), \
                     patch("workmux.cli.Tmux"), \
-                    patch("workmux.activity.agent_snapshot", return_value={"version": 1, "agents": []}) as sample, \
+                    patch("workmux.activity.agent_snapshot", return_value={"version": 2, "server_id": "test", "agents": [], "alerts": []}) as sample, \
                     patch("workmux.activity.encode_snapshot", wraps=encode_snapshot) as encode, \
                     patch("sys.stdout", SimpleNamespace(buffer=output)), patch("sys.stderr", errors):
                 operation = sample if failure == "sample" else encode

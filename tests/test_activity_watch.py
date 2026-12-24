@@ -10,8 +10,8 @@ from workmux.activity_watch import ActivityWriter, watch_agent
 from workmux.core import Tmux, WorkmuxError
 
 
-EMPTY = {"version": 1, "agents": []}
-ACTIVE = {"version": 1, "agents": [{"pane_id": "%1", "title": "π", "state": "working"}]}
+EMPTY = {"version": 2, "server_id": "test", "agents": [], "alerts": []}
+ACTIVE = {**EMPTY, "agents": [{"pane_id": "%1", "title": "π", "state": "working"}]}
 
 
 class StopWatch(Exception):
@@ -71,7 +71,7 @@ class SamplingTests(unittest.TestCase):
                 watch_agent(tmux, writer, clock=clock, sleep=clock.sleep)
         return clock, writer, reads, encode.call_count
 
-    def test_initial_output_is_immediate_and_uses_exact_m1_lf_bytes(self):
+    def test_initial_output_is_immediate_and_uses_exact_list_encoding(self):
         clock, writer, reads, encodes = self.run_samples([ACTIVE])
         self.assertEqual(writer.frames, [(0.0, encode_snapshot(ACTIVE))])
         self.assertEqual(reads, [0.0])
@@ -87,7 +87,7 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual(writer.checks, 11)  # Also check before the terminating sample.
 
     def test_equality_is_decoded_content_not_dictionary_encoding_order(self):
-        reordered = {"agents": [], "version": 1}
+        reordered = {"alerts": [], "agents": [], "server_id": "test", "version": 2}
         self.assertNotEqual(encode_snapshot(EMPTY), encode_snapshot(reordered))
         _, writer, _, encodes = self.run_samples([EMPTY, reordered, EMPTY])
         self.assertEqual(len(writer.frames), 1)
@@ -104,8 +104,8 @@ class SamplingTests(unittest.TestCase):
         self.assertEqual([at for at, _ in writer.frames], [0.0, 8.0, 18.0])
 
     def test_removal_emits_empty_once_and_list_order_changes_are_visible(self):
-        pair = {"version": 1, "agents": [{"pane_id": "%1"}, {"pane_id": "%2"}]}
-        reversed_pair = {"version": 1, "agents": list(reversed(pair["agents"]))}
+        pair = {**EMPTY, "agents": [{"pane_id": "%1"}, {"pane_id": "%2"}]}
+        reversed_pair = {**EMPTY, "agents": list(reversed(pair["agents"]))}
         _, writer, _, _ = self.run_samples([ACTIVE, EMPTY, EMPTY, pair, reversed_pair])
         self.assertEqual(writer.frames, [(0.0, encode_snapshot(ACTIVE)),
                                          (1.0, encode_snapshot(EMPTY)),

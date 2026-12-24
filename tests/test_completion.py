@@ -74,7 +74,9 @@ class BashCompletionTests(unittest.TestCase):
         self.assertEqual(self.complete("workmux pi inst"), {"install"})
         self.assertNotIn("install", self.complete("workmux inst"))
         self.assertNotIn("uninstall", self.complete("workmux uninst"))
-        self.assertEqual(self.complete("workmux agent "), {"state", "list", "watch"})
+        self.assertEqual(self.complete("workmux agent "), {"state", "list", "watch", "publish"})
+        self.assertEqual(self.complete("workmux agent state "),
+                         {"idle", "working", "waiting", "completed", "error", "interrupted"})
         self.assertEqual(self.complete("workmux agent list --j"), {"--json"})
         self.assertEqual(self.complete("workmux agent list --p"), set())
         self.assertEqual(self.complete("workmux agent watch --j"), {"--json"})

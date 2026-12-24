@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from workmux.core import Tmux
+from workmux.activity_publish import process_identity, publish
 
 
 def eventually(predicate, timeout=5):
@@ -51,8 +52,13 @@ class AgentListIntegrationTests(unittest.TestCase):
                      "set-option", "-t", session, "@workmux-dir", str(self.path / "private missing checkout"))
         return session, window, pane
 
-    def report(self, pane, state="working", **fields):
-        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-agent", json.dumps({"state": state, **fields}))
+    def report(self, pane, value="working", **fields):
+        if "pid" in fields:
+            identity = process_identity(fields["pid"])
+            fields["birth"] = identity.birth if identity is not None else 1
+        report = {"phase": value if value in ("working", "waiting") else "idle",
+                  "settlement": value if value in ("completed", "error", "interrupted") else None, **fields}
+        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-agent", json.dumps(report))
 
     def split(self, window, command="exec sleep 120"):
         return self.tmux.run("split-window", "-hd", "-t", window, "-P", "-F", "#{pane_id}", command)
@@ -62,16 +68,20 @@ class AgentListIntegrationTests(unittest.TestCase):
                                "agent", "list", "--json"], cwd=self.path,
                               env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8)
 
-    def rows(self, selector=None, *, environment=None):
+    def snapshot(self, selector=None, *, environment=None):
         result = self.cli(selector, environment=environment)
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.stdout.count(b"\n"), 1)
         self.assertTrue(result.stdout.endswith(b"\n"))
         snapshot = json.loads(result.stdout.decode("utf-8"))
-        self.assertEqual(set(snapshot), {"version", "agents"})
-        self.assertEqual(snapshot["version"], 1)
-        return snapshot["agents"]
+        self.assertEqual(set(snapshot), {"version", "server_id", "agents", "alerts"})
+        self.assertEqual(snapshot["version"], 2)
+        self.assertTrue(snapshot["server_id"])
+        return snapshot
+
+    def rows(self, selector=None, *, environment=None):
+        return self.snapshot(selector, environment=environment)["agents"]
 
     def observable_state(self):
         commands = ["show-options", "-s", ";", "show-options", "-g", ";",
@@ -116,7 +126,8 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.assertEqual(rows[1]["title"], "second '$; π")
         for row in rows:
             self.assertEqual(set(row), {"session_id", "session_name", "window_id", "window_index", "window_name",
-                                        "pane_id", "pane_index", "title", "state", "team_context"})
+                                        "pane_id", "pane_index", "title", "state", "team_context",
+                                        "phase", "settlement", "health", "role"})
             self.assertNotEqual(row["session_id"], unmanaged)
             self.assertEqual(row["state"], "working")
             self.assertIsNone(row["team_context"])
@@ -131,7 +142,7 @@ class AgentListIntegrationTests(unittest.TestCase):
                                           "#{window_id}\t#{pane_id}",
                                           "sleep .1; printf '\\a'; exec sleep 120").split("\t")
         finished, working = self.split(window), self.split(window)
-        for pane, state in ((attention, "attention"), (finished, "finished"), (working, "working")):
+        for pane, state in ((attention, "error"), (finished, "completed"), (working, "working")):
             self.report(pane, state)
         native = self.tmux.run("new-window", "-d", "-t", session, "-P", "-F", "#{window_id}",
                                "sleep .1; printf '\\a'; exec sleep 120")
@@ -142,9 +153,12 @@ class AgentListIntegrationTests(unittest.TestCase):
                          [(attention, "attention"), (working, "working"), (finished, "finished")])
         self.assertEqual(self.observable_state(), before)
         self.tmux.run("select-window", "-t", window)
-        self.assertEqual([(row["pane_id"], row["state"]) for row in self.rows()], [(working, "working")])
+        rows = self.rows()
+        self.assertEqual([(row["pane_id"], row["state"]) for row in rows if row["state"] is not None],
+                         [(working, "working")])
+        self.assertEqual({row["settlement"] for row in rows if row["state"] is None}, {"error", "completed"})
         self.tmux.run("select-window", "-t", current)
-        self.assertEqual([row["pane_id"] for row in self.rows()], [working])
+        self.assertEqual([row["pane_id"] for row in self.rows() if row["state"] is not None], [working])
 
     def test_verified_idle_team_context_requires_live_matching_registration(self):
         launch = "a" * 32
@@ -163,10 +177,10 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.assertEqual([row["pane_id"] for row in rows], panes)
         self.assertEqual([row["state"] for row in rows], ["idle"] * 3)
         self.assertEqual([row["team_context"] for row in rows], [53.5, 50, 65])
-        self.report(third, "attention")  # No native alert: verified member stays idle.
+        self.report(third, "error")  # No native alert: verified member stays idle.
         self.assertEqual(self.rows()[0]["state"], "idle")
         self.tmux.run("set-option", "-p", "-t", third, "@workmux_team_registration", "c" * 32 + ":1")
-        self.assertEqual([row["pane_id"] for row in self.rows()], panes[1:])
+        self.assertEqual([row["pane_id"] for row in self.rows() if row["state"] is not None], panes[1:])
 
     def test_stale_dead_and_sidebar_reports_are_not_agents(self):
         _, window, stale = self.session()
@@ -188,7 +202,10 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.report(pane)
         result = self.cli()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, b'{"version":1,"agents":[]}\n')
+        snapshot = json.loads(result.stdout)
+        self.assertEqual(snapshot["agents"], [])
+        self.assertEqual(snapshot["alerts"], [])
+        self.assertEqual(snapshot["version"], 2)
         missing = self.path / "missing socket;$"
         result = self.cli(["--socket", str(missing)])
         self.assertNotEqual(result.returncode, 0)
@@ -196,6 +213,69 @@ class AgentListIntegrationTests(unittest.TestCase):
         self.assertTrue(result.stderr.startswith(b"workmux: "))
         self.assertNotIn(b"Traceback", result.stderr)
         self.assertFalse(missing.exists())
+
+    def test_live_zero_session_server_is_a_read_only_empty_snapshot(self):
+        session, _, _ = self.session()
+        server = self.tmux.run("display-message", "-p", "#{pid}")
+        self.tmux.run("set-option", "-s", "exit-empty", "off", ";", "kill-session", "-t", session)
+        self.assertEqual(self.tmux.run("display-message", "-p", "#{server_sessions}"), "0")
+        before = self.tmux.run("show-options", "-s")
+        first, second = self.snapshot(), self.snapshot()
+        self.assertEqual(first, second)
+        self.assertEqual(first["agents"], [])
+        self.assertEqual(first["alerts"], [])
+        self.assertEqual(first["version"], 2)
+        self.assertTrue(first["server_id"])
+        self.assertEqual(self.tmux.run("show-options", "-s"), before)
+        self.assertEqual(self.tmux.run("display-message", "-p", "#{pid}"), server)
+        self.assertEqual(self.tmux.run("display-message", "-p", "#{server_sessions}"), "0")
+
+    def test_owned_renewal_waiting_expiry_recovery_hidden_settlement_and_release(self):
+        _, _, pane = self.session()
+        server, pid = map(int, self.tmux.run("display-message", "-p", "-t", pane,
+                                           "#{pid}\t#{pane_pid}").split("\t"))
+        def send(value, seq):
+            publish(self.tmux, pane, value, server_pid=server, pid=pid,
+                    instance="a" * 32, epoch=100, seq=seq)
+        send("working", 1)
+        first = self.cli().stdout
+        send("working", 2)
+        self.assertEqual(self.cli().stdout, first, "private lease renewal changed the public frame")
+        send("waiting", 3)
+        self.assertEqual((self.rows()[0]["phase"], self.rows()[0]["state"]), ("waiting", "attention"))
+        report = json.loads(self.tmux.run("show-option", "-pqv", "-t", pane, "@workmux-agent"))
+        report["updated"] = time.monotonic() - 45
+        self.tmux.run("set-option", "-p", "-t", pane, "@workmux-agent", json.dumps(report))
+        stale = self.rows()[0]
+        self.assertEqual((stale["health"], stale["phase"], stale["state"]), ("stale", "waiting", None))
+        send("working", 4)
+        self.assertEqual((self.rows()[0]["health"], self.rows()[0]["state"]), ("current", "working"))
+        send("completed", 5)
+        hidden = self.rows()[0]
+        self.assertEqual((hidden["phase"], hidden["settlement"], hidden["state"]), ("idle", "completed", None))
+        send("exit", 6)
+        self.assertEqual(self.rows(), [])
+
+    def test_untrusted_session_option_cannot_inject_tagged_locations(self):
+        session, _, _ = self.session()
+        forged = '1\nS\t$999\tforged\t\t1\t\nI\t999\t999'
+        self.tmux.run("set-option", "-t", session, "@workmux", forged)
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot["agents"], [])
+        self.assertEqual(snapshot["alerts"], [])
+
+    def test_server_identity_is_read_only_stable_and_changes_after_replacement(self):
+        _, _, pane = self.session()
+        self.report(pane)
+        first = self.snapshot()["server_id"]
+        before = self.observable_state()
+        self.assertEqual(self.snapshot()["server_id"], first)
+        self.assertEqual(self.observable_state(), before)
+        old_pid = int(self.tmux.run("display-message", "-p", "#{pid}"))
+        self.tmux.run("kill-server")
+        eventually(lambda: process_identity(old_pid) is None)
+        self.session("replacement")
+        self.assertNotEqual(self.snapshot()["server_id"], first)
 
     def test_explicit_named_socket_and_inferred_server_selection(self):
         _, _, pane = self.session()

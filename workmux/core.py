@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .layouts import Cell, LAYOUTS, content_needs_balance, parse_layout, protect_sidebar, window_layout
-from .activity_model import (AGENT_VALUES, AgentActivity, PaneReport, Window, WindowAlert,
+from .activity_model import (AgentActivity, PaneReport, Window, WindowAlert,
                              read_activity)
 
 if TYPE_CHECKING:
@@ -31,9 +31,6 @@ class Session:
     name: str
     directory: str
     checkout_max_depth: int | None = None
-
-
-AGENT_STATES = AGENT_VALUES
 
 
 _PANE_BORDER_VISIBLE = ("#{?#{m:*-floating,#{pane-border-status}},#{pane_floating_flag},"
