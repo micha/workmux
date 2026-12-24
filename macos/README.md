@@ -17,15 +17,25 @@ scripts/build-macos-app.sh
 
 The script builds a release executable for the current architecture and writes
 `macos/dist/WorkmuxMenu-<full-commit>-<architecture>.zip`. An optional output
-directory is its only argument. It verifies the executable and menu-only plist
-again after extraction; it does not install or launch anything.
+directory is its only argument. It signs the assembled app ad hoc, then checks
+the signature, executable and menu-only plist after extraction. It does not
+install or launch anything.
 
 Approved `ci/menu/**` builds provide the same zip inside a
 `WorkmuxMenu-<full-commit>-<architecture>` Actions artifact, retained for seven
-days. Match the reviewed commit and your Mac's architecture. Extract the app
-archive and open `WorkmuxMenu.app`. This is an unsigned, unnotarized development
-build, not a public release. If macOS blocks it, build the reviewed revision
-locally or leave launch verification pending; do not weaken system protections.
+days. Match the reviewed commit and your Mac's architecture. Extract the
+download and its inner zip into separate, empty directories. In the directory
+containing the app, check the bundle before opening it in Finder:
+
+```sh
+/usr/bin/codesign --verify --deep --strict --verbose=2 WorkmuxMenu.app
+```
+
+If verification fails, don't launch that copy. An ad-hoc signature checks
+bundle integrity, not publisher identity. This development build has no
+Developer ID signature or notarization. If macOS blocks it, build the reviewed
+revision locally or leave launch verification pending; don't weaken system
+protections.
 
 Use the [desktop acceptance checklist](ACCEPTANCE.md) for exact-revision build
 checks, an isolated remote-only Lima fixture, optional local/mixed sources,

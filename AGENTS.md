@@ -292,9 +292,10 @@ python3 -m pip install -e .
   presentation/runtime libraries, their tests, and the native SwiftUI `WorkmuxMenu`
   executable. Missing/empty settings show setup guidance with no monitoring;
   sample activity is confined to previews. CI builds a release menu-only `.app`,
-  verifies its plist/executable/architecture after zip extraction, and uploads an
-  unsigned artifact named `WorkmuxMenu-FULL_COMMIT-ARCH` for seven days. It does
-  not launch the menu or start tmux and needs no repository secrets or signing.
+  ad-hoc signs the assembled bundle after all plist edits, then strictly verifies
+  its signature, plist, executable and architecture after zip extraction. The
+  `WorkmuxMenu-FULL_COMMIT-ARCH` artifact is retained for seven days. CI does
+  not launch the menu or start tmux and needs no secrets or signing identity.
   `scripts/build-macos-app.sh [OUTPUT_DIRECTORY]` reproduces this archive on a
   Mac from a clean app/build revision; it never installs anything.
 - Get explicit approval for the branch and push scope before publishing. An

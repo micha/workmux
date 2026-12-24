@@ -11,11 +11,14 @@ host-key checks. Changing shell `HOME` doesn't isolate a Finder launch.
 
 Record the full commit, Actions run URL and conclusion, runner label and
 architecture, Swift and Xcode versions, and artifact name
-`WorkmuxMenu-FULL_COMMIT-ARCHITECTURE`. Extract the download, then its app zip,
-in a temporary directory. Match `uname -m`. Artifacts expire after seven days.
-If unavailable or macOS blocks this unsigned build, build locally from a clean,
-separate checkout on the Mac; never weaken system protections or use a shared
-Lima checkout:
+`WorkmuxMenu-FULL_COMMIT-ARCHITECTURE`. Match `uname -m`. Extract both zip
+layers into fresh, separate directories. Run the [bundle signature check](README.md#build-or-obtain-a-reviewed-app)
+on the extracted **app**, not just the executable. If verification fails,
+record the error and stop. Passing verifies integrity, not Gatekeeper approval.
+
+Artifacts expire after seven days. If unavailable or macOS blocks this ad-hoc
+signed build, build locally from a clean, separate checkout on the Mac; never
+weaken system protections or use a shared Lima checkout:
 
 ```sh
 reviewed=REPLACE_WITH_FULL_REVIEWED_COMMIT

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build an unsigned, menu-only app from a clean reviewed revision. No install.
+# Build an ad-hoc signed, menu-only app from a clean reviewed revision. No install.
 set -euo pipefail
 
 if [[ $# -gt 1 || ${1:-} == --* ]]; then
@@ -39,13 +39,18 @@ cp -- "$root/macos/Resources/Info.plist" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :WorkmuxRevision $revision" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :WorkmuxArchitecture $architecture" "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
+# The linker's executable-only signature doesn't cover the assembled bundle.
+# Seal the final plist and resources without a certificate or timestamp service.
+/usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$pending"
 
 # Test the deliverable after extraction, not just the staging directory.
 unpacked="$staging/unpacked"
 /usr/bin/ditto -x -k "$pending" "$unpacked"
-plist="$unpacked/WorkmuxMenu.app/Contents/Info.plist"
-executable="$unpacked/WorkmuxMenu.app/Contents/MacOS/WorkmuxMenu"
+extracted="$unpacked/WorkmuxMenu.app"
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$extracted"
+plist="$extracted/Contents/Info.plist"
+executable="$extracted/Contents/MacOS/WorkmuxMenu"
 /usr/bin/plutil -lint "$plist"
 test -x "$executable"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = WorkmuxMenu

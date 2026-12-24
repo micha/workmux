@@ -65,10 +65,10 @@ jobs:
           set -euo pipefail
           scripts/build-macos-app.sh
           {
-            printf '\n### Unsigned local app\n\n'
+            printf '\n### Ad-hoc signed development app\n\n'
             printf -- '- Archive: `WorkmuxMenu-%s-%s.zip`\n' "$(git rev-parse HEAD)" "$(uname -m)"
-            printf -- '- Release executable, architecture and menu-only plist verified after extraction.\n'
-            printf -- '- Artifact retention: 7 days. Not signed or notarized; no desktop launch tested.\n'
+            printf -- '- Bundle signature, release executable, architecture and menu-only plist verified after extraction.\n'
+            printf -- '- Artifact retention: 7 days. No Developer ID or notarization; no desktop launch tested.\n'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the reviewed revision app archive

@@ -425,9 +425,16 @@ The macOS tests remain unchanged for these cases.
 
 ### Outstanding verification
 
-**Hosted macOS CI: PENDING.** No push was approved or made. There is no new
-run, runner/toolchain result or extracted release artifact to report.
-**Desktop: PENDING.** Follow the [isolated acceptance checklist](../macos/ACCEPTANCE.md)
+**Initial bundle: failed desktop acceptance.** [Run 51636768179](https://github.com/micha/workmux/actions/runs/51636768179)
+passed all 176 tests for `a714a17d9c8cb338a75bce02b0f1926ba80294d1` on
+`macos-15` (macOS 15.8.3, arm64, Swift 6.1.2, Xcode 16.4). The archive checks
+covered the executable and plist but missed the bundle signature. Finder
+reported damage on Apple silicon. The executable hash matched the artifact,
+but `codesign` reported missing resources. Verify the entire ad-hoc signed
+app after extraction, independently of launch.
+
+**Replacement build and desktop: PENDING until verified for that revision.**
+Follow the [isolated acceptance checklist](../macos/ACCEPTANCE.md)
 for Finder, real SSH/Lima and mixed setup, closed rendering, accessibility,
 settings, wake, network recovery, cleanup and macOS 13. Native process
 verification on Darwin has not been exercised.

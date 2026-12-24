@@ -1027,8 +1027,8 @@ Choose **Add Local** or **Add SSH** to monitor a server. SSH-only monitoring
 needs neither Workmux nor tmux on the Mac. Update the app and monitored
 hosts together for protocol 2. On each host, update Workmux, run
 `workmux pi install` if using Pi, `/reload` those Pi sessions, and run
-`workmux sidebar reload` on each enabled server. Development archives are
-unsigned.
+`workmux sidebar reload` on each enabled server. Development builds are signed
+ad hoc for bundle integrity, not Developer ID signed or notarized.
 
 ### Terminal setup
 
