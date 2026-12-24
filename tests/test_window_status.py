@@ -87,6 +87,24 @@ class WindowIndicatorTests(unittest.TestCase):
         indicators.publish(tmux)
         tmux.run.assert_called_once()
 
+    def test_linked_windows_write_one_winner_without_oscillating_on_refresh(self):
+        left, right, unmanaged = ("$0", "@7"), ("$1", "@7"), ("$2", "@7")
+        for first, second, expected in (("idle", "finished", "✓"), ("alert", "working", "♥"),
+                                        ("finished", "attention", "⚠")):
+            for keys in ((left, right), (right, left)):
+                with self.subTest(first=first, second=second, keys=keys):
+                    states = {left: first, right: second, unmanaged: "attention"}
+                    indicators = WindowIndicators("%1")
+                    indicators.update(self.snapshot(states, values=dict.fromkeys(keys, "")))
+                    tmux = Mock()
+                    indicators.publish(tmux)
+                    batch = tmux.run.call_args.kwargs["input"]
+                    self.assertEqual(batch.count("set-option -w -t"), 1)
+                    self.assertIn(expected, batch)
+                    indicators.update(self.snapshot(states, values=dict.fromkeys(keys, expected)))
+                    indicators.publish(tmux)
+                    tmux.run.assert_called_once()
+
     def test_static_symbols_and_idle_clearing_write_only_on_change(self):
         values = {("$0", "@0"): "", ("$0", "@1"): "", ("$0", "@2"): "", ("$0", "@3"): "stale"}
         states = {("$0", "@0"): "attention", ("$0", "@1"): "finished", ("$0", "@2"): "alert"}

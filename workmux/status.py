@@ -1,5 +1,6 @@
 """Shared activity symbols and batched, plain tmux window-status publication."""
 
+from .activity_model import PRIORITY
 from .core import ActivitySnapshot, Tmux, WorkmuxError, quote_tmux
 
 
@@ -17,15 +18,26 @@ class WindowIndicators:
     def __init__(self, pane_id: str):
         self.pane_id = pane_id
         self.values: dict[tuple[str, str], str] = {}
-        self.states: dict[tuple[str, str], str] = {}
+        self.states: dict[str, str] = {}
 
     def update(self, snapshot: ActivitySnapshot) -> None:
-        self.values = dict(snapshot.indicators) if snapshot.publisher == self.pane_id else {}
-        self.states = {(window.session, window.id): window.state for window in snapshot.windows
-                       if (window.session, window.id) in self.values}
+        self.values.clear()
+        self.states.clear()
+        if snapshot.publisher != self.pane_id:
+            return
+        # Native alerts belong to links, but a window option is shared by *all*
+        # links. Pick one managed target and one winner, never alternating writes.
+        targets = {}
+        for key in snapshot.indicators:
+            targets.setdefault(key[1], key)
+        self.values = {key: snapshot.indicators[key] for key in targets.values()}
+        for window in snapshot.windows:
+            if ((window.session, window.id) in snapshot.indicators
+                    and PRIORITY[window.state] > PRIORITY[self.states.get(window.id)]):
+                self.states[window.id] = window.state
 
     def publish(self, tmux: Tmux) -> None:
-        desired = {key: INDICATORS.get(self.states.get(key, ""), "") for key in self.values}
+        desired = {key: INDICATORS.get(self.states.get(key[1], ""), "") for key in self.values}
         changed = {key: value for key, value in desired.items() if value != self.values[key]}
         if not changed:
             return

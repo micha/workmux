@@ -8,7 +8,7 @@ import time
 
 
 AGENT_VALUES = ("idle", "working", "waiting", "completed", "error", "interrupted")
-PRIORITY = {None: -1, "idle": 0, "finished": 1, "working": 2, "attention": 3}
+PRIORITY = {None: -1, "idle": 0, "alert": 1, "finished": 2, "working": 3, "attention": 4}
 
 
 @dataclass(frozen=True)
