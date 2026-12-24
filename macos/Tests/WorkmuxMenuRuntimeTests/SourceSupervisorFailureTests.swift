@@ -47,7 +47,7 @@ final class SourceSupervisorFailureTests: XCTestCase {
             XCTAssertEqual(states.last, .retrying(failure, retryAt: .seconds(8)))
             XCTAssertEqual(supervisor.lastFailure?.failure, failure)
             XCTAssertEqual(supervisor.lastFailure?.connectionID.sourceID, "one")
-            XCTAssertEqual(supervisor.lastFailure?.lastReceipt, .seconds(7))
+            XCTAssertNil(supervisor.lastFailure?.lastReceipt)
             XCTAssertEqual(supervisor.lastFailure?.termination, LocalWatchTermination(
                 reason: terminationReason, stderrByteCount: 17, stderrTruncated: true
             ))
@@ -70,6 +70,7 @@ final class SourceSupervisorFailureTests: XCTestCase {
         let expected = SourceFailure(reason: .unsupportedVersion, recovery: .update)
         _ = await eventually { states.last == .intervention(expected) }
         XCTAssertEqual(supervisor.lastFailure?.termination?.reason, .decodeFailed(.unsupportedVersion(47)))
+        XCTAssertNil(supervisor.lastFailure?.lastReceipt)
         let oldID = supervisor.lastFailure?.connectionID
 
         factory.clock.advance(by: .seconds(1_000))
@@ -86,6 +87,23 @@ final class SourceSupervisorFailureTests: XCTestCase {
         XCTAssertNotEqual(activity(states.last)?.id, oldID)
         XCTAssertEqual(activity(states.last)?.snapshot, snapshot)
         XCTAssertEqual(factory.overlapCount, 0)
+        await supervisor.stop()
+    }
+
+    @MainActor
+    func testFirstFrameTimeoutHasNoValidReceipt() async throws {
+        let factory = SupervisionTestFactory()
+        factory.clock.advance(by: .seconds(7))
+        var states: [SourceState] = []
+        let supervisor = SourceSupervisor(source: try source(), runtime: factory.runtime) { states.append($0) }
+        supervisor.start()
+        factory.clock.advance(by: .seconds(30))
+        supervisor.recheckFreshness()
+        let expected = SourceFailure(reason: .timedOut, recovery: .retry)
+        XCTAssertEqual(states.last, .retrying(expected, retryAt: .seconds(38)))
+        XCTAssertEqual(supervisor.lastFailure?.connectionID.sourceID, "one")
+        XCTAssertNil(supervisor.lastFailure?.lastReceipt)
+        XCTAssertNil(supervisor.lastFailure?.termination)
         await supervisor.stop()
     }
 
