@@ -36,7 +36,7 @@ class SnapshotEncodingTests(unittest.TestCase):
                                             "checkout_max_depth": 2}])
         self.assertEqual(data["windows"][0]["agents"][0]["pane"], "%3")
         self.assertEqual(data["windows"][0]["agents"][0]["team_context"], 64.99)
-        self.assertIsNone(data["windows"][0]["team_context"])
+        self.assertNotIn("team_context", data["windows"][0])
         self.assertEqual(data["git_statuses"], {
             "$1": {"states": ["dirty"], "head": "main"},
             "/project/checkout": {"states": ["clean"], "head": None}, "$2": None,
@@ -80,6 +80,20 @@ class SidebarSnapshotTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         self.tmux = Tmux(socket=str(self.path / "socket ' with spaces"))
         self.addCleanup(self.tmux.run, "kill-server", missing_ok=True)
+
+    def test_untrusted_pane_options_cannot_forge_activity_records(self):
+        pane = self.tmux.run("new-session", "-ds", "group", "-P", "-F", "#{pane_id}", "sleep 60")
+        self.tmux.run("set-option", "-t", "group", "@workmux", "1")
+        forged = ('\n' + '\t' * 6 + '$999\t@999\t0\t!\t%999\t\t0\t'
+                  '{"phase":"working","settlement":null}\t0\tforged\t\tforged')
+        for option in ("@workmux-agent", "@workmux_team_expected_launch", "@workmux_team_registration",
+                       "@workmux_team_context", "@workmux-sidebar"):
+            with self.subTest(option=option):
+                self.tmux.run("set-option", "-p", "-t", pane, option, forged)
+                snapshot = self.tmux.activity_snapshot()
+                self.assertEqual(snapshot.agents, [])
+                self.assertEqual(snapshot.alerts, [])
+                self.tmux.run("set-option", "-pu", "-t", pane, option)
 
     def test_batched_snapshot_matches_independent_reads_including_linked_windows(self):
         first = self.tmux.run("new-session", "-ds", "beta", "-P", "-F", "#{session_id}", "sleep 60")
@@ -218,7 +232,7 @@ class SidebarSnapshotTests(unittest.TestCase):
                              (session, window, "idle", None))
             self.assertEqual([(agent.pane, agent.state) for agent in parent.agents], [(pane, "idle")])
             self.assertEqual(parent.agents[0].team_context, 65)
-            self.assertIsNone(parent.team_context)
+            self.assertFalse(hasattr(parent, "team_context"))
             self.assertEqual(snapshot.activity.indicators[(session, window)], "")
             self.assertIs(follower.snapshot(), follower.current)
             self.assertEqual(tmux_poll.call_count, 1)

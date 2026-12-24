@@ -74,7 +74,7 @@ class ActivityProjectionTests(unittest.TestCase):
                 pane("%4", report='{"phase":"working","settlement":null,"pid":123}', flags="*"),
                 pane("%5", dead="1", flags="*"), pane("%6", sidebar="1", flags="*"),
                 pane("%7", state=None, flags="*"), pane("%8", report="invalid", flags="*")]
-        with patch("workmux.activity_model.os.kill", side_effect=ProcessLookupError):
+        with patch("workmux.activity_publish.process_identity", return_value=None):
             result = self.snapshot(*rows)
         self.assertEqual([row["pane_id"] for row in result["agents"]], ["%1", "%3"])
         self.assertEqual(self.snapshot(session(), pane(state=None)), {"version": 1, "agents": []})

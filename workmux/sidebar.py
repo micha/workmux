@@ -8,7 +8,7 @@ import re
 import time
 from unicodedata import category, east_asian_width
 
-from .core import Session, Tmux, Window, WorkmuxError
+from .core import AgentActivity, Session, Tmux, Window, WorkmuxError
 from .git_status import GitStatus
 from .sidebar_state import SidebarState
 from .status import WindowIndicators
@@ -125,7 +125,7 @@ def sidebar_rows(sessions: list[Session], windows: list[Window],
             prefix = f"{child_prefix}{branch} "
             text = f"{prefix}{_window_label(window)}"
             rows.append(SidebarRow(session.id, window.id, text, window.state, pane=window.pane, prefix=prefix,
-                                   team_context=window.team_context if window.pane is not None else None))
+                                   team_context=window.team_context if isinstance(window, AgentActivity) else None))
     return rows
 
 

@@ -42,11 +42,13 @@ class SharedProjectionTests(unittest.TestCase):
                 sessions = sorted((Session(key, name, "/unused") for key, name in names.items()),
                                   key=lambda session: session.name)
                 rows = sidebar_rows(sessions, projection.windows)
+                expected_rows = []
+                for window in projection.windows:
+                    expected_rows.extend((a.session, a.id, a.pane, a.state) for a in window.agents)
+                    if window.state == "alert":
+                        expected_rows.append((window.session, window.id, None, "alert"))
                 self.assertEqual([(row.session, row.window, row.pane, row.state) for row in rows
-                                  if row.window is not None],
-                                 [(a.session, a.id, a.pane, a.state) for window in projection.windows
-                                  for a in (*window.agents,
-                                      *((replace(window, pane=None),) if window.state == "alert" else ()))] )
+                                  if row.window is not None], expected_rows)
 
     def test_waiting_survives_native_clear_and_settlement_remains_hidden_fact(self):
         waiting = AgentActivity("$0", "@0", 0, "work", "%1", PaneReport("waiting"))

@@ -3392,9 +3392,10 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         current = self.tmux.new_window(pane, "current")
         sidebar = next(item for item in self.tmux.panes(self.tmux.pane(current).window) if item.sidebar)
         self.attach(session)
-        for state, symbol in (("working", "♥"), ("attention", "\x1b[31m▲"), ("finished", "\x1b[32m▲")):
-            self.tmux.report_agent_state(pane, state, os.getpid())
-            if state != "working":
+        for value, state, symbol in (("working", "working", "♥"), ("waiting", "attention", "\x1b[31m▲"),
+                                     ("completed", "finished", "\x1b[32m▲")):
+            self.tmux.report_agent_state(pane, value, os.getpid())
+            if value == "completed":
                 self.tmux.run("send-keys", "-t", pane, "printf '\\a'", "Enter")
             eventually(lambda: any(symbol in line and "✦" in line for line in
                                    self.tmux.run("capture-pane", "-ep", "-t", sidebar.id).splitlines()),
@@ -3410,6 +3411,26 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.assertFalse(any(item.id == window for item in self.tmux.attention_windows()))
         with self.assertRaisesRegex(WorkmuxError, "sidebar"):
             self.tmux.report_agent_state(sidebar.id, "working")
+
+    def test_waiting_remains_visible_in_selected_window_after_native_alert_clear(self):
+        session, content, sidebar = self.session()
+        self.tmux.report_agent_state(content.id, "waiting", os.getpid())
+        self.attach(session)
+        capture = lambda: self.tmux.run("capture-pane", "-ep", "-t", sidebar.id)
+        current = lambda: next(window for window in self.tmux.attention_windows() if window.id == content.window)
+        eventually(lambda: "\x1b[31m▲" in capture())
+        self.assertEqual(current().state, "attention")
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", content.id, "#{window_bell_flag}"), "0")
+        self.tmux.new_window(content.id, "observer")
+        self.tmux.run("send-keys", "-t", content.id, "printf '\\a'", "Enter")
+        eventually(lambda: self.tmux.run("display-message", "-p", "-t", content.id, "#{window_bell_flag}") == "1")
+        self.tmux.run("select-window", "-t", content.window)
+        eventually(lambda: self.tmux.run("display-message", "-p", "-t", content.id, "#{window_bell_flag}") == "0")
+        self.assertEqual(current().state, "attention")
+        eventually(lambda: "\x1b[31m▲" in capture())
+        self.tmux.report_agent_state(content.id, "working", os.getpid())
+        eventually(lambda: "♥" in capture())
+        self.assertEqual(current().state, "working")
 
     def test_window_status_prefix_shows_heart_with_existing_formats_and_zero_interval(self):
         session, pane = self.native_session()
@@ -3465,11 +3486,11 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                                           "#{@workmux-agent-indicator}")
         self.tmux.run("send-keys", "-t", content.id, "printf '\\a'", "Enter")
         eventually(lambda: indicator() == "◆")
-        self.tmux.report_agent_state(content.id, "finished", os.getpid())
+        self.tmux.report_agent_state(content.id, "completed", os.getpid())
         eventually(lambda: indicator() == "✓")
         self.tmux.report_agent_state(working, "working", os.getpid())
         eventually(lambda: indicator() == "♥")
-        self.tmux.report_agent_state(attention, "attention", os.getpid())
+        self.tmux.report_agent_state(attention, "error", os.getpid())
         eventually(lambda: indicator() == "⚠")
         self.tmux.run("select-window", "-t", content.window)
         eventually(lambda: indicator() == "♥")
@@ -3478,7 +3499,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         self.tmux.report_agent_state(working, "idle")
         eventually(lambda: indicator() == "")
         report = json.loads(self.tmux.run("show-options", "-pqv", "-t", attention, "@workmux-agent"))
-        self.assertEqual(report["state"], "attention")
+        self.assertEqual((report["phase"], report["settlement"]), ("idle", "error"))
         # Reports from exited processes and dead content panes cannot keep a
         # working prefix visible or mask an otherwise unclassified native alert.
         process = subprocess.Popen(["sleep", "30"])
@@ -3585,10 +3606,10 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         window = self.tmux.pane(current).window
         sidebar = next(item for item in self.tmux.panes(window) if item.sidebar)
         master, _, _ = self.attach(session)
-        for state, color in (("attention", 31), ("finished", 32)):
-            with self.subTest(state=state):
+        for settlement, color in (("error", 31), ("completed", 32)):
+            with self.subTest(settlement=settlement):
                 self.tmux.run("select-window", "-t", window)
-                self.tmux.report_agent_state(content.id, state, os.getpid())
+                self.tmux.report_agent_state(content.id, settlement, os.getpid())
                 self.tmux.run("send-keys", "-t", content.id, "printf '\\a'", "Enter")
                 eventually(lambda: f"\x1b[{color}m▲" in
                            self.tmux.run("capture-pane", "-ep", "-t", sidebar.id))
@@ -3597,7 +3618,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
                 eventually(lambda: not any(window.id == content.window for window in self.tmux.attention_windows()))
                 eventually(lambda: not pane_contains_any(self.tmux, original_sidebar.id, ("▲",)))
                 report = json.loads(self.tmux.run("show-options", "-pqv", "-t", content.id, "@workmux-agent"))
-                self.assertEqual(report["state"], state)  # Clearing alerts need not mutate agent reports.
+                # Clearing native alerts does not mutate the retained settlement fact.
+                self.assertEqual((report["phase"], report["settlement"]), ("idle", settlement))
         self.tmux.report_agent_state(content.id, "working", os.getpid())
         eventually(lambda: pane_contains_any(self.tmux, original_sidebar.id, ("♥",)))
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", content.id, "#{window_bell_flag}"), "0")
@@ -3609,7 +3631,7 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         attention = self.tmux.split(working, "right")
         target = self.tmux.pane(working).window
         self.tmux.report_agent_state(working, "working", os.getpid())
-        self.tmux.report_agent_state(attention, "attention", os.getpid())
+        self.tmux.report_agent_state(attention, "waiting", os.getpid())
         self.tmux.new_window(working, "unrelated")
         self.tmux.run("set-option", "-s", "focus-events", "on")
         master, _, client = self.attach(first)
@@ -3621,7 +3643,8 @@ teams.reset_team(Tmux(socket=sys.argv[1]), sys.argv[2], 'never-started', 'Interr
         eventually(lambda: self.client_session(client) == second)
         eventually(lambda: self.tmux.pane(second + ":").id == attention)
         self.assertEqual(self.tmux.pane(second + ":").window, target)
-        self.assertEqual(next(window.state for window in self.tmux.attention_windows() if window.id == target), "working")
+        self.assertEqual(next(window.state for window in self.tmux.attention_windows() if window.id == target), "attention")
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", attention, "#{window_bell_flag}"), "0")
 
     def test_keyboard_navigation_selects_child_row(self):
         first, content, sidebar = self.session("first")

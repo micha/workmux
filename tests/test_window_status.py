@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import ActivitySnapshot, Window, Tmux, WorkmuxError
+from workmux.core import ActivitySnapshot, AgentActivity, Window, Tmux, WorkmuxError
 from workmux.status import INDICATOR_OPTION, WindowIndicators
 
 
@@ -102,7 +102,7 @@ class WindowIndicatorTests(unittest.TestCase):
 
     def test_idle_team_rows_do_not_publish_activity_or_mask_parent_alerts(self):
         key = ("$0", "@0")
-        agents = tuple(Window(*key, 1, "team", "idle", f"%{index}", team_context=percent)
+        agents = tuple(AgentActivity(*key, 1, "team", f"%{index}", state="idle", team_context=percent)
                        for index, percent in enumerate((49.9, 50, 65)))
         for state, previous, expected in (("idle", "", ""), ("idle", "♥", ""),
                                           ("alert", "", "◆")):

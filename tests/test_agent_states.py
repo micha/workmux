@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 
 from workmux.cli import main
 from workmux.core import Pane, Window, Tmux, WorkmuxError, Session
-from workmux.activity_model import PaneReport, parse_report
+from workmux.activity_model import PaneReport
+from workmux.activity_publish import read_report
 from workmux.sidebar import SidebarRow, draw_row, sidebar_rows, status_attributes
 
 
@@ -21,16 +22,9 @@ def activity_rows(output):
 
 
 class AgentStateTests(unittest.TestCase):
-    def test_complete_reports_and_cached_manual_process_lifetime(self):
-        self.assertEqual(parse_report('{"phase":"working","settlement":null}', {}), PaneReport("working"))
-        with patch("workmux.activity_model.os.kill") as kill:
-            cache = {}
-            report = json.dumps(report_value("waiting", pid=123))
-            self.assertEqual(parse_report(report, cache), PaneReport("waiting"))
-            self.assertEqual(parse_report(report, cache), PaneReport("waiting"))
-            kill.assert_called_once_with(123, 0)
-        with patch("workmux.activity_model.os.kill", side_effect=ProcessLookupError):
-            self.assertIsNone(parse_report(report, {}))
+    def test_complete_manual_reports(self):
+        self.assertEqual(read_report('{"phase":"working","settlement":null}', ""),
+                         {"phase": "working", "settlement": None, "health": "manual", "roots": ()})
 
     def test_malformed_and_superseded_reports_are_ignored(self):
         for value in ("", "broken", "[]", "null", "1", '{"state":"working"}',
@@ -38,7 +32,7 @@ class AgentStateTests(unittest.TestCase):
                       '{"phase":"unknown","settlement":null}',
                       '{"phase":"working","settlement":null,"pid":true}'):
             with self.subTest(value=value):
-                self.assertIsNone(parse_report(value, {}))
+                self.assertIsNone(read_report(value, ""))
 
     def test_waiting_selected_window_visible_and_sidebar_target_is_stable(self):
         report = json.dumps(report_value("waiting"))
@@ -57,14 +51,11 @@ class AgentStateTests(unittest.TestCase):
                 '$0\t@0\t1\t!\t%0\t\t0\t\t\tprivate title\t\twork')):
             self.assertEqual(Tmux().attention_windows(), [Window("$0", "@0", 1, "work", "alert")])
 
-    def test_manual_state_is_complete_and_idle_clears(self):
-        pane = Pane("%4", "$0", "@0", False, True, 95, 120, False, "/tmp")
-        with patch.object(Tmux, "pane", return_value=pane), patch.object(Tmux, "run") as run:
-            Tmux().report_agent_state("%4", "completed", root=["/job/api", "/job/api"])
-            self.assertEqual(json.loads(run.call_args.args[5]),
-                             {"phase": "idle", "settlement": "completed", "roots": ["/job/api"]})
-            Tmux().report_agent_state("%4", "idle")
-            self.assertEqual(run.call_args.args, ("set-option", "-pu", "-t", "%4", "@workmux-agent"))
+    def test_manual_state_delegates_to_guarded_publisher_module(self):
+        with patch("workmux.activity_publish.manual_state") as manual:
+            tmux = Tmux()
+            tmux.report_agent_state("%4", "completed", root=["/job/api"])
+        manual.assert_called_once_with(tmux, "%4", "completed", None, ["/job/api"])
 
     def test_cli_passes_manual_value_and_requires_content_target(self):
         with patch("workmux.cli.Tmux") as tmux:
