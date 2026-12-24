@@ -14,22 +14,165 @@ function clean(text: string): string {
   return text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
-function emitDesktop(ctx: ExtensionContext, message: string): void {
-  // A lookup may finish after Pi has left the TUI or lost its terminal.
-  if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
+type Diagnostic = (component: "publisher" | "notification",
+  result: "accepted" | "suppressed" | "attempted" | "failed", reason: string) => void;
+const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI && process.stdout.isTTY;
+
+function emitDesktop(ctx: ExtensionContext, message: string, diagnose: Diagnostic,
+                     current: () => boolean, diagnostic: boolean): void {
+  // A lookup may finish after shutdown, runtime replacement or loss of the TUI.
+  if (!current()) return;
+  if (!interactive(ctx)) {
+    diagnose("notification", "suppressed", "inactive");
+    return;
+  }
+  const status = (result: "attempted" | "failed") => {
+    diagnose("notification", result, "write");
+    if (diagnostic && current() && interactive(ctx)) {
+      try {
+        ctx.ui.notify(result === "attempted" ? "Desktop notification: attempted; display unconfirmed"
+          : "Desktop notification: failed", result === "attempted" ? "info" : "warning");
+      } catch { /* Diagnostic UI must not interrupt lifecycle publication. */ }
+    }
+  };
   const osc = `\x1b]9;${clean(message)}\x07`;
-  process.stdout.write(process.env.TMUX
-    ? `\x1bPtmux;${osc.replace(/\x1b/g, "\x1b\x1b")}\x1b\\`
-    : osc);
+  status("attempted");
+  try {
+    process.stdout.write(process.env.TMUX
+      ? `\x1bPtmux;${osc.replace(/\x1b/g, "\x1b\x1b")}\x1b\\`
+      : osc, (error) => { if (error && current()) status("failed"); });
+  } catch { status("failed"); }
 }
 
-function interactiveTmuxTarget(ctx: ExtensionContext): { pane: string; socket: string } | undefined {
+type TmuxTarget = { pane: string; socket: string; serverPid: string };
+function interactiveTmuxTarget(ctx: ExtensionContext): TmuxTarget | undefined {
   if (ctx.mode !== "tui" || !ctx.hasUI || !process.stdout.isTTY) return;
   const tmux = process.env.TMUX ?? "";
   const pane = process.env.TMUX_PANE;
-  const match = /^(\/.+),[0-9]+,[0-9]+$/.exec(tmux);
+  const match = /^(\/.+),([1-9][0-9]*),[0-9]+$/.exec(tmux);
   if (!match || match[0] !== tmux || !pane || /^%[0-9]+$/.exec(pane)?.[0] !== pane) return;
-  return { pane, socket: match[1] };
+  return { pane, socket: match[1], serverPid: match[2] };
+}
+
+type PublishValue = "idle" | "working" | "waiting" | "completed" | "error" | "interrupted" | "exit";
+type Publication = { value: PublishValue; sequence: string };
+type Publisher = {
+  target: TmuxTarget;
+  ctx: ExtensionContext;
+  instance: string;
+  epoch: string;
+  sequence: bigint;
+  value: PublishValue;
+  pending?: Publication;
+  running?: Promise<void>;
+  abort?: AbortController;
+  timer?: ReturnType<typeof setTimeout>;
+  closing?: Promise<void>;
+  stopped: boolean;
+  expired?: boolean;
+};
+
+function setupPublisher(pi: ExtensionAPI, diagnose: Diagnostic) {
+  let publisher: Publisher | undefined;
+
+  function drain(owner: Publisher): void {
+    if (owner.running || !owner.pending) return;
+    owner.running = (async () => {
+      while (owner.pending) {
+        const { value, sequence } = owner.pending;
+        owner.pending = undefined;
+        const { socket, pane, serverPid } = owner.target;
+        const abort = new AbortController();
+        owner.abort = abort;
+        try {
+          const result = await pi.exec("workmux", ["--socket", socket, "agent", "publish", value,
+            "--pane", pane, "--server-pid", serverPid, "--pid", String(process.pid),
+            "--instance", owner.instance, "--epoch", owner.epoch, "--seq", sequence],
+          { timeout: 2000, maxBuffer: 4096, signal: abort.signal });
+          const reason = result.killed ? "killed" : result.truncated ? "truncated"
+            : result.code !== 0 ? "exit-code" : result.stdout !== "accepted\n" ? "acknowledgment" : undefined;
+          if (!owner.stopped || value === "exit" && !owner.expired) {
+            diagnose("publisher", reason ? "failed" : "accepted", reason ?? "acknowledged");
+          }
+        } catch {
+          if (!owner.stopped || value === "exit" && !owner.expired) diagnose("publisher", "failed", "execution");
+        } finally { owner.abort = undefined; }
+      }
+    })().finally(() => {
+      owner.running = undefined;
+      // A boundary can enqueue after the loop ends but before this continuation.
+      if (owner.pending) drain(owner);
+    });
+  }
+
+  function enqueue(owner: Publisher, value: PublishValue): void {
+    owner.pending = { value, sequence: String(++owner.sequence) };
+    drain(owner);
+  }
+
+  function cancelTimer(owner: Publisher): void {
+    if (owner.timer !== undefined) clearTimeout(owner.timer);
+    owner.timer = undefined;
+  }
+
+  function renew(owner: Publisher): void {
+    cancelTimer(owner);
+    if (owner.stopped || owner.value !== "working" && owner.value !== "waiting" || !interactive(owner.ctx)) return;
+    owner.timer = setTimeout(() => {
+      owner.timer = undefined;
+      if (owner.stopped || !interactive(owner.ctx)) return;
+      enqueue(owner, owner.value);
+      renew(owner);
+    }, 15_000);
+    owner.timer.unref?.();
+  }
+
+  function stopOwner(owner: Publisher, release: boolean): Promise<void> {
+    if (owner.closing) return owner.closing;
+    owner.stopped = true;
+    cancelTimer(owner);
+    owner.pending = undefined;
+    owner.abort?.abort();
+    if (release) enqueue(owner, "exit");
+    // Pi's exec may spend five seconds reaping a SIGTERM-ignoring child after
+    // its request timeout. Never hold reload/shutdown for that cleanup grace.
+    let deadline: ReturnType<typeof setTimeout>;
+    const cleanup = async () => { while (owner.running) await owner.running; };
+    const timeout = new Promise<void>((resolve) => {
+      deadline = setTimeout(() => {
+        owner.expired = true;
+        owner.pending = undefined;
+        owner.abort?.abort();
+        resolve();
+      }, 2000);
+    });
+    owner.closing = Promise.race([cleanup(), timeout]).finally(() => clearTimeout(deadline));
+    return owner.closing;
+  }
+
+  return {
+    start(ctx: ExtensionContext): void {
+      const target = interactiveTmuxTarget(ctx);
+      // Capture the ordering token before registration, reload or any other
+      // asynchronous startup work. Never re-stamp a delayed claim.
+      const next: Publisher | undefined = target ? { target, ctx, instance: randomBytes(16).toString("hex"),
+        epoch: String(process.hrtime.bigint()), sequence: 0n, value: "idle", stopped: false } : undefined;
+      const previous = publisher;
+      publisher = next;
+      if (previous) void stopOwner(previous, interactive(previous.ctx));
+    },
+    report(ctx: ExtensionContext, value: Exclude<PublishValue, "exit">): void {
+      const owner = publisher;
+      if (!owner || owner.stopped || !interactive(ctx)) return;
+      owner.ctx = ctx;
+      owner.value = value;
+      enqueue(owner, value);
+      renew(owner);
+    },
+    stop(ctx: ExtensionContext): Promise<void> {
+      return publisher ? stopOwner(publisher, interactive(ctx)) : Promise.resolve();
+    },
+  };
 }
 
 const equals = (option: string, expected: string) => `#{==:#{${option}},${expected}}`;
@@ -640,9 +783,16 @@ export default function (pi: ExtensionAPI) {
   let outcome: "completed" | "aborted" | "error" = "completed";
   let active = false;
   let promptOpen = false;
-  let reports = Promise.resolve();
+  let notificationGeneration = 0;
+  let stopped = false;
   let contextReports = Promise.resolve();
   let lastContextReport: string | undefined;
+  const diagnose: Diagnostic = (component, result, reason) => {
+    // Fixed categories only: never include prompts, locations, identities,
+    // command output or exception messages in diagnostic events.
+    try { pi.events.emit("workmux:diagnostic", { component, result, reason }); } catch { /* Best effort. */ }
+  };
+  const publisher = setupPublisher(pi, diagnose);
   const reload = setupReload(pi, () => promptOpen);
 
   function restoreNotifications(ctx: ExtensionContext): void {
@@ -657,23 +807,30 @@ export default function (pi: ExtensionAPI) {
   function notify(ctx: ExtensionContext, kind: "prompt" | "diagnostic" | typeof outcome,
                   title?: string): void | Promise<void> {
     // Never corrupt JSON/RPC/print output or ring from headless subagents.
-    if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
+    if (!interactive(ctx) || stopped) return;
+    const generation = notificationGeneration;
+    const current = () => !stopped && generation === notificationGeneration;
     // BEL sets tmux's native window alert; BEL inside OSC only terminates it.
     // Ring synchronously, before any policy/location lookup or state reporting.
-    process.stdout.write("\x07");
+    try { process.stdout.write("\x07"); } catch { /* Bell failure must not block publication or OSC. */ }
     const settled = kind === "completed" || kind === "aborted";
-    if (kind !== "diagnostic" && (notificationMode === "never" || notificationMode === "blocked" && settled)) return;
+    if (kind !== "diagnostic" && (notificationMode === "never" || notificationMode === "blocked" && settled)) {
+      diagnose("notification", "suppressed", "policy");
+      return;
+    }
     const fallback = `Pi (${basename(ctx.cwd) || ctx.cwd})`;
     const message = (location: string) => kind === "completed" ? `✓ ${location}`
       : kind === "diagnostic" ? `${location} — Notification test`
       : `⚠ ${location} — ${kind === "error" ? "Error" : kind === "aborted" ? "Interrupted" : clean(title ?? "") || "Input needed"}`;
     const target = interactiveTmuxTarget(ctx);
-    if (!target) return emitDesktop(ctx, message(fallback));
+    if (!target) return emitDesktop(ctx, message(fallback), diagnose, current, kind === "diagnostic");
     // Auto completion/interruption needs live membership and the location, so
     // obtain both in one bounded display-message, never two separate queries.
     const claim = notificationMode === "auto" && settled ? teamClaim() : undefined;
     return paneSnapshot(pi, target, true, claim).then((snapshot) => {
-      if (!snapshot.role) emitDesktop(ctx, message(snapshot.location ?? fallback));
+      if (!current()) return;
+      if (snapshot.role) diagnose("notification", "suppressed", "team");
+      else emitDesktop(ctx, message(snapshot.location ?? fallback), diagnose, current, kind === "diagnostic");
     });
   }
 
@@ -701,19 +858,6 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(`Desktop notifications: ${effective} (${configured === "auto" ? "auto" : "session override"})`, "info");
     },
   });
-
-  function report(ctx: ExtensionContext, state: "idle" | "working" | "attention" | "finished"): Promise<void> {
-    const pane = process.env.TMUX_PANE;
-    if (ctx.mode !== "tui" || !process.stdout.isTTY || !process.env.TMUX || !pane) return Promise.resolve();
-    // Serialize reports: blocking UI events can overlap with other lifecycle events.
-    // Reporting is best-effort; missing workmux, a closed pane, or a timeout must
-    // never prevent the agent from answering or displaying a question.
-    const args = ["agent", "state", state, "--pane", pane, "--pid", String(process.pid), "--root", ctx.cwd];
-    reports = reports.then(async () => {
-      await pi.exec("workmux", args, { timeout: 2000 });
-    }).catch(() => {});
-    return reports;
-  }
 
   function reportTeamContext(ctx: ExtensionContext, clear = false,
                              registration?: Promise<void>): Promise<void> {
@@ -750,13 +894,17 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (event, ctx) => {
+    publisher.start(ctx);
+    notificationGeneration++;
+    stopped = false;
+    promptOpen = false;
     restoreNotifications(ctx);
     active = !ctx.isIdle();
+    publisher.report(ctx, active ? "working" : "idle");
     const registration = registerTeamWorker(pi, ctx, event.reason);
     void reportTeamContext(ctx, false, registration);
     await Promise.all([
       reload.start(ctx, event.reason).catch(() => {}),
-      report(ctx, active ? "working" : "idle"),
       registration,
     ]);
   });
@@ -773,7 +921,11 @@ export default function (pi: ExtensionAPI) {
   pi.on("model_select", (_event, ctx) => { void reportTeamContext(ctx); });
 
   pi.on("session_shutdown", async (event, ctx) => {
-    await Promise.all([reload.stop(event.reason), report(ctx, "idle"), reportTeamContext(ctx, true)]);
+    stopped = true;
+    notificationGeneration++;
+    active = false;
+    promptOpen = false;
+    await Promise.all([reload.stop(event.reason), publisher.stop(ctx), reportTeamContext(ctx, true)]);
     reload.cleaned();
   });
 
@@ -791,7 +943,7 @@ export default function (pi: ExtensionAPI) {
     reload.cancelRestart();
     outcome = "completed";
     active = true;
-    return report(ctx, "working");
+    publisher.report(ctx, promptOpen ? "waiting" : "working");
   });
 
   pi.on("agent_before_settle", (event) => {
@@ -803,34 +955,41 @@ export default function (pi: ExtensionAPI) {
     promptOpen = true;
     // Prompt lifecycle handlers must not wait for a slow location lookup.
     void notify(ctx, "prompt", event.title);
-    if (active) return report(ctx, "attention");
+    // Pi is already busy during compaction/before_agent_start, before its
+    // first low-level agent_start event. Idle extension selectors stay idle.
+    if (active || !ctx.isIdle()) {
+      active = true;
+      publisher.report(ctx, "waiting");
+    }
   });
 
   pi.on("ui_prompt_end", (_event, ctx) => {
     promptOpen = false;
-    if (active) return report(ctx, "working");
+    if (active) publisher.report(ctx, "working");
   });
 
   // A text question in the final reply also lands here. Don't guess completion
   // from punctuation: a settled run means Pi is ready for the user's next turn.
   pi.on("agent_settled", (event, ctx) => {
-    // Aborted runs can skip agent_before_settle. Capture this run's outcome
-    // and enqueue its unchanged state report before awaiting any lookup.
+    // Aborted runs can skip agent_before_settle. Capture the final outcome
+    // before asynchronous notification work; a late prompt close cannot revive it.
     const settledOutcome = event.aborted ? "aborted" : outcome;
     active = false;
     const notification = notify(ctx, settledOutcome);
-    const state = report(ctx, settledOutcome === "completed" ? "finished" : "attention");
+    publisher.report(ctx, settledOutcome === "aborted" ? "interrupted" : settledOutcome);
     void reportTeamContext(ctx);
-    return notification ? Promise.all([notification, state]).then(() => {}) : state;
+    return notification;
   });
 
   pi.registerCommand("workmux-notify-test", {
     description: "Send a desktop notification and tmux bell after 3 seconds",
     handler: async (_args, ctx) => {
-      if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
-      ctx.ui.notify("Switch away from your terminal; notification in 3 seconds", "info");
+      if (!interactive(ctx) || stopped) return;
+      const generation = notificationGeneration;
+      try { ctx.ui.notify("Switch away from your terminal; notification in 3 seconds", "info"); }
+      catch { /* The diagnostic still works if its informational UI fails. */ }
       await new Promise((resolve) => setTimeout(resolve, 3000));
-      await notify(ctx, "diagnostic");
+      if (generation === notificationGeneration) await notify(ctx, "diagnostic");
     },
   });
 }
