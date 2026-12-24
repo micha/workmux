@@ -40,7 +40,7 @@ class TeamContextSnapshotTests(unittest.TestCase):
             with self.subTest(percent=percent):
                 snapshot = self.snapshot("1\t\t" + self.row(self.context(percent)))
                 [parent] = snapshot.windows
-                self.assertEqual((parent.state, parent.pane, parent.team_context), ("idle", None, None))
+                self.assertEqual((parent.state, parent.pane), ("idle", None))
                 self.assertEqual(parent.name, "team\tname")
                 [agent] = parent.agents
                 self.assertEqual((agent.state, agent.pane, agent.team_context), ("idle", "%3", percent))
@@ -74,7 +74,7 @@ class TeamContextSnapshotTests(unittest.TestCase):
             with self.subTest(fields=fields):
                 [parent] = self.snapshot("1\t\t" + self.row(
                     self.context(), report='{"phase":"working","settlement":null}', **fields)).windows
-                self.assertIsNone(parent.team_context)
+                self.assertFalse(hasattr(parent, "team_context"))
                 self.assertIsNone(parent.agents[0].team_context)
         for fields in ({"sidebar": "1"}, {"dead": "1"}):
             with self.subTest(fields=fields):
@@ -94,7 +94,7 @@ class TeamContextSnapshotTests(unittest.TestCase):
                     expected = state if state == "working" or flags == "!" else "idle"
                     self.assertEqual(parent.agents[0].state, expected)
                     self.assertEqual(parent.agents[0].team_context, 65)
-                    self.assertIsNone(parent.team_context)
+                    self.assertFalse(hasattr(parent, "team_context"))
         [parent] = self.snapshot("1\t\t" + self.row(self.context(), flags="!")).windows
         self.assertEqual((parent.state, parent.agents[0].team_context), ("alert", 65))
 

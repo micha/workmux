@@ -3,8 +3,8 @@
 from dataclasses import dataclass, replace
 import json
 import math
-import os
 import re
+import time
 
 
 AGENT_VALUES = ("idle", "working", "waiting", "completed", "error", "interrupted")
@@ -59,7 +59,6 @@ class Window:
     title: str | None = None
     pane_index: int | None = None
     agents: tuple[AgentActivity, ...] = ()
-    team_context: float | None = None
 
 
 @dataclass(frozen=True)
@@ -123,47 +122,10 @@ def project_activity(agents: list[AgentActivity], alerts: list[WindowAlert]) -> 
     return ActivityProjection(projected, visible_alerts, windows)
 
 
-def parse_report(value: str, alive: dict[int, bool]) -> PaneReport | None:
-    try:
-        report = json.loads(value)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(report, dict):
-        return None
-    phase, settlement = report.get("phase"), report.get("settlement")
-    if (phase not in ("working", "waiting", "idle") or "settlement" not in report
-            or settlement not in (None, "completed", "error", "interrupted")
-            or (phase != "idle" and settlement is not None)):
-        return None
-    pid = report.get("pid")
-    if pid is not None:
-        if type(pid) is not int or pid <= 0:
-            return None
-        if pid not in alive:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                alive[pid] = False
-            except PermissionError:
-                alive[pid] = True
-            except (OSError, OverflowError):
-                alive[pid] = False
-            else:
-                alive[pid] = True
-        if not alive[pid]:
-            return None
-    roots = report.get("roots", [])
-    if not isinstance(roots, list):
-        roots = []
-    roots = tuple(dict.fromkeys(root if isinstance(root, str) and os.path.isabs(root) else None
-                               for root in roots))
-    return PaneReport(phase, settlement, roots=roots)
-
-
 def team_context(value: str, launch: str, pid: int) -> float | None:
     try:
         report = json.loads(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return None
     if (not isinstance(report, dict) or report.get("launch") != launch
             or type(report.get("pid")) is not int or report["pid"] != pid):
@@ -189,10 +151,12 @@ def agent_title(pane_index: str, title: str, border: str) -> str | None:
 def read_activity(output: str) -> ActivityProjection:
     """Parse one batched pane read, reusing portable team verification."""
     from .core import WorkmuxError
+    from .activity_publish import read_report
     from .teams import _ID, _Slot, _decode_team
 
     agents, alerts = [], {}
-    alive, assignments, registrations = {}, {}, {}
+    processes, assignments, registrations = {}, {}, {}
+    now = time.monotonic()
     seen = set()
     for line in output.split("\n"):
         fields = line.split("\t", 17)
@@ -210,13 +174,14 @@ def read_activity(output: str) -> ActivityProjection:
         if sidebar == "1" or dead == "1" or (*key, pane) in seen:
             continue
         seen.add((*key, pane))
-        report = parse_report(raw, alive)
+        facts = read_report(raw, leader, now=now, processes=processes)
+        report = PaneReport(**facts) if facts is not None else None
         role, percent = None, None
         if valid == "1" and re.fullmatch(_ID, expected):
             if metadata not in assignments:
                 try:
                     assignments[metadata] = _decode_team(metadata)[0]
-                except WorkmuxError:
+                except (WorkmuxError, RecursionError):
                     assignments[metadata] = []
             if pane in assignments[metadata]:
                 identity = (leader, expected, registration)

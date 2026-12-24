@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from . import completion
-from .core import AGENT_STATES, TMUX_EXECUTABLE, Tmux, WorkmuxError, tmux_socket
+from .core import TMUX_EXECUTABLE, Tmux, WorkmuxError, tmux_socket
 from .layouts import LAYOUTS
 
 
@@ -388,15 +388,28 @@ def parser() -> argparse.ArgumentParser:
     state = agents.add_parser(
         "state", help="Set or clear the agent state of a content pane",
         description="Report activity metadata for the source content pane. Does not control the agent process. "
-                    "idle clears the report; finished is not a claim of success.",
+                    "idle clears the report. completed is not a claim of success. "
+                    "Manual reports are unleased and cannot replace or clear a live publisher.",
     )
-    state.add_argument("state", choices=AGENT_STATES)
+    from .activity_publish import VALUES
+    state.add_argument("state", choices=VALUES)
     state.add_argument("--pid", type=int, help="Agent process ID; ignore stale reports after it exits")
     state.add_argument(
         "--root", action="append", help="Absolute harness root directory metadata (repeatable; does not affect "
                                        "sidebar placement)",
     ).completer = completion.directories
     add_pane(state)
+    publish = agents.add_parser(
+        "publish", help="Internal leased publisher operation",
+        description="Publish one complete pane-local value with guarded ownership (internal).",
+    )
+    publish.add_argument("value", choices=(*VALUES, "exit"))
+    publish.add_argument("--pane", required=True, help="Stable content pane ID")
+    publish.add_argument("--server-pid", required=True, type=int)
+    publish.add_argument("--pid", required=True, type=int)
+    publish.add_argument("--instance", required=True)
+    publish.add_argument("--epoch", required=True, type=int)
+    publish.add_argument("--seq", required=True, type=int)
 
     enable = commands.add_parser(
         "enable", help="Enable or reconcile Workmux in an existing tmux session",
@@ -516,6 +529,13 @@ def main(argv: list[str] | None = None) -> int:
         current_tmux = os.environ.get("TMUX", "").rsplit(",", 2)
         current_socket = current_tmux[0]
         socket = tmux_socket(args.server, args.socket)
+        if args.command == "agent" and args.action == "publish":
+            from .activity_publish import publish
+            tmux = Tmux(server=args.server or "workmux", socket=socket, start_server=False)
+            publish(tmux, args.pane, args.value, server_pid=args.server_pid, pid=args.pid,
+                    instance=args.instance, epoch=args.epoch, seq=args.seq)
+            print("accepted", flush=True)
+            return 0
         if args.command == "agent" and args.action in ("list", "watch"):
             tmux = Tmux(server=args.server or "workmux", socket=socket, start_server=False)
             if args.action == "watch":

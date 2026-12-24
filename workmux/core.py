@@ -43,7 +43,7 @@ _PANE_BORDER_TEXT = ("#{?#{&&:#{||:#{@workmux-agent},#{@workmux_team_registratio
                      "#{s/[\t\r\n]/ /;T:pane-border-format},}")
 _ACTIVITY_FORMAT = (
     "#{session_id}\t#{window_id}\t#{window_index}\t#{window_flags}\t#{pane_id}"
-    "\t#{@workmux-sidebar}\t#{pane_dead}\t#{@workmux-agent}"
+    "\t#{@workmux-sidebar}\t#{pane_dead}\t#{s/[\t\r\n]/ /:@workmux-agent}"
     "\t#{pane_index}\t#{s/[\t\r\n]/ /:pane_title}\t" + _PANE_BORDER_TEXT + "\t#{s/[\r\n]/ /:window_name}"
 )
 
@@ -61,8 +61,12 @@ def _activity_format(*, extended: bool = False) -> str:
     from .teams import _LIVE_SLOT_FORMAT
 
     prefix = "#{@workmux}\t#{@workmux-agent-indicator}\t" if extended else ""
-    return (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + _LIVE_SLOT_FORMAT
-            + "\t#{s/[\t\r\n]/ /:@workmux_team_context}\t" + _ACTIVITY_FORMAT)
+    result = (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + _LIVE_SLOT_FORMAT
+              + "\t#{s/[\t\r\n]/ /:@workmux_team_context}\t" + _ACTIVITY_FORMAT)
+    # Options are untrusted strings, including ownership/registration markers.
+    # Never let a delimiter in any option create another field or record.
+    return re.sub(r"#\{(@workmux[\w-]*)\}",
+                  lambda match: "#{s/[\t\r\n]/ /:" + match[1] + "}", result)
 
 
 @dataclass(frozen=True)
@@ -366,28 +370,8 @@ class Tmux:
 
     def report_agent_state(self, target: str, state: str, pid: int | None = None,
                            root: str | list[str] | None = None) -> None:
-        if state not in AGENT_STATES:
-            raise WorkmuxError(f"Unknown agent state: {state}")
-        if pid is not None and pid <= 0:
-            raise WorkmuxError("Agent PID must be positive.")
-        roots = [root] if isinstance(root, str) else root or []
-        if any(not isinstance(path, str) or not os.path.isabs(path) for path in roots):
-            raise WorkmuxError("Agent roots must be absolute directory paths.")
-        pane = self.pane(target)
-        if pane.sidebar:
-            raise WorkmuxError("Agent state must target a content pane, not a sidebar.")
-        # Reports can precede enable; only managed sessions display them.
-        if state == "idle":
-            self.run("set-option", "-pu", "-t", pane.id, "@workmux-agent")
-        else:
-            report = {"phase": state if state in ("working", "waiting") else "idle",
-                      "settlement": state if state in ("completed", "error", "interrupted") else None}
-            if pid is not None:
-                report["pid"] = pid
-            if roots:
-                normalized = sorted({os.path.realpath(path) for path in roots})
-                report["roots"] = normalized
-            self.run("set-option", "-p", "-t", pane.id, "@workmux-agent", json.dumps(report))
+        from .activity_publish import manual_state
+        manual_state(self, target, state, pid, root)
 
     def attention_windows(self) -> list[Window]:
         """Aggregate agent reports and native alerts in one server-wide snapshot."""
