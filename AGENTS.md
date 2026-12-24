@@ -29,10 +29,16 @@
   and dispatch. Preserve native fallback behavior in non-enabled sessions.
 - `workmux/core.py`: tmux operations, sidebar/layout helpers, and internal defaults
   for the optional isolated-server workflow.
-- `workmux/activity.py`: strict read-only public agent snapshots. Join activity
-  rows to managed sessions explicitly, reuse sidebar report/team validation and
-  ordering, and select only the versioned public fields. Bound each tmux read and
-  the UTF-8 frame before writing; query failures are errors, never empty snapshots.
+- `workmux/activity_model.py`: pane facts, verified team membership, native
+  window alerts and a shared projection. Preserve hidden reports, masked
+  alerts and the distinction between a visible row and a window status.
+- `workmux/activity_publish.py`: private publisher ownership, process
+  verification, leases and guarded manual reports. Check the server, pane and
+  expected owner at mutation. Reject delayed writes, claims and shutdown.
+- `workmux/activity.py`: read-only v2 snapshots. Join reports and alerts to
+  managed sessions explicitly. Export only the versioned fields, never private
+  bindings, process IDs or lease timestamps. Bound the read and frame; failed
+  queries aren't empty snapshots.
 - `workmux/activity_watch.py`: monotonic sampling and full-snapshot heartbeats using
   the exact public reader/encoder. Keep one bounded frame, no queue, and direct
   deadline-bounded fd writes; restore fd state and stop quietly on closed readers.
@@ -79,12 +85,17 @@
 - `workmux/completion.py`: opt-in Bash completion from the argparse parser.
   Use bounded, read-only queries on the same server as the command; never start
   tmux or run a workmux action from a completion callback.
-- `macos/Sources/WorkmuxMenuRuntime/`: whole-file local settings validation and
-  the main-actor local menu controller. Keep configuration failures payload-free,
-  preserve the active configuration on validation failure, invalidate connection
-  IDs before shutdown, and await child reaping before replacement. M7 extends
-  lifecycle/freshness here; M8 adds an explicit source kind and command builder,
-  not arbitrary command templates. `macos/README.md` owns app setup/schema usage;
+- `macos/Sources/WorkmuxActivity/`: v2 decoder, bounded stream framing,
+  reduction and fixed watcher transport. Use source, connection and server
+  identity. Preserve linked locations; count panes once per source.
+- `macos/Sources/WorkmuxMenuRuntime/`: whole-file settings validation, atomic
+  persistence, controller diff and one independent supervisor per source.
+  Keep failures payload-free. Invalidate callbacks before awaiting cleanup;
+  reap before replacement. Renaming or reordering must not restart a watcher.
+- `macos/Sources/WorkmuxMenuPresentation/` and `WorkmuxMenuUI/`: pure
+  presentation and shared menu views. Use host visibility; keep source health
+  separate from the icon and binary ♥ ▲ ✓ categories. `WorkmuxMenu/` wires
+  app lifecycle and settings. `macos/README.md` owns app setup;
   `scripts/build-macos-app.sh` owns reproducible release bundle assembly.
 
 ## Behavioral contracts
@@ -150,9 +161,11 @@
 - Tree rows and click targets use stable session/window IDs, not rendered indexes
   or names. Prefer attention over working over finished when agents share a window.
 - Pi state reports must be bounded (one in flight plus newest) so a missing command
-  or closed pane does not block the agent. Use blocking UI prompt and final
-  settlement events, not low-level run-end events. Sanitize terminal payloads;
-  neither report state nor emit escapes in non-interactive/RPC modes. Desktop
+  or closed pane does not block the agent. Renew working/waiting every 15 seconds
+  and mark active reports stale at 45 seconds. Idle and settled publishers do
+  not poll. Use blocking prompt and final settlement events, not low-level
+  run-end events. Sanitize terminal payloads. Neither report state nor emit
+  escapes in non-interactive/RPC modes. Desktop
   notification policy gates OSC 9 only, never native bells or state publication.
   Resolve automatic team policy from verified live membership, not launch
   environment alone; restore session preferences from the active branch on

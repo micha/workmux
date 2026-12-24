@@ -4,9 +4,7 @@
       "id": "local-default",
       "label": "Local tmux",
       "kind": "local",
-      "executable": "/absolute/path/to/workmux",
-      "server": "default",
-      "tmuxDirectory": "/absolute/path/to/directory-containing-tmux"
+      "server": "default"
     },
     {
       "id": "remote-default",
@@ -14,6 +12,7 @@
       "kind": "ssh",
       "host": "devbox",
       "executable": "/absolute/remote/path/to/workmux",
+      "tmuxDirectory": "/absolute/remote/directory-containing-tmux",
       "server": "default"
     }
   ]

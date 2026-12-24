@@ -803,6 +803,10 @@ is open. Closing the dialog shows the current phase. Pi reports the final
 outcome only after retries and queued continuations settle. Each publisher
 owns its report; a late shutdown cannot clear a replacement's activity.
 
+Automatic publishing requires verifiable process identity (Linux with readable
+`/proc`, or macOS with access to process information). A plain manual report
+without `--pid` doesn't need that access.
+
 Pi renews active reports about every 15 seconds. After 45 seconds without a
 successful update Workmux stops counting that activity, even if Pi is still
 running. Verified team membership is independent. A later successful update
@@ -987,6 +991,9 @@ reachable server with no reports, verified team members or alerts might send:
 - Replace the entire snapshot. Scope IDs to the current connection and opaque
   `server_id`, which changes when tmux restarts. Only enabled sessions appear.
   Keep linked locations; count each pane once per source. Labels can change.
+  On Unix systems other than Linux and macOS, tmux's server PID and start
+  second identify the server. Reuse of that PID within the same second
+  can't be distinguished there.
 - `agents` contains pane facts (`phase`, `settlement`, `health`, `role`,
   `team_context`) and the host's projected `state`: `attention`, `working`,
   `finished`, `idle`, or null for no sidebar row. Use `state` for display, not

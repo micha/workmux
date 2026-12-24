@@ -31,128 +31,105 @@ Use the [desktop acceptance checklist](ACCEPTANCE.md) for exact-revision build
 checks, an isolated remote-only Lima fixture, optional local/mixed sources,
 visuals, recovery and cleanup. Desktop results remain pending until recorded.
 
-## Opt in to monitoring
+## Add a source
 
-First launch with no settings shows setup guidance and starts no watcher. Choose
-**Open Settings…** to create or open:
+Open the app from Finder. With no sources, it shows the menu icon and starts
+nothing. Choose **Add Local** or **Add SSH**. Save once; monitoring starts
+immediately and resumes silently on the next launch. A valid but unreachable
+source can be saved. You don't need to edit JSON or run a connection test first.
 
-```text
-~/Library/Application Support/WorkmuxMenu/sources.json
-```
-
-The app creates only `{"sources": []}`; it never discovers servers. Adapt
-[sources.example.json](sources.example.json), save, then choose **Reload**.
-Reload validates the entire file before stopping any working watcher. An invalid
-file leaves the active configuration and counts unchanged and displays a
-payload-free error. **Open Settings…** never overwrites an existing file.
-
-Each source requires:
-
-- A unique, nonblank `id` and unique, nonblank `label` (no surrounding whitespace
-  or control characters).
-- `kind: "local"` or `kind: "ssh"`, and an absolute `executable` path to the
-  installed `workmux` on the monitored host. `~`, environment variables and shell
-  expressions are not expanded.
-- Exactly one `server` name or absolute `socket` path, resolved on that host.
-  To monitor the ordinary tmux server use `server: "default"`; the separate
-  Workmux isolated server is usually `server: "workmux"`.
-
-For a socket source, replace the example's `server` field with, for example,
-`"socket": "/absolute/path/to/tmux.sock"`. Do not include both. Unknown fields,
-null values, duplicate IDs/labels, files over 1 MiB and more than 64 sources are
-rejected. Configure one source per distinct server; aliases are not deduplicated.
-Keep snapshots and settings out of diagnostic logs: names, titles and paths may
-be sensitive.
+Install current Workmux and tmux on each **monitored host** and enable the
+sessions you want to see. Both the app and producer must speak protocol 2.
+Update the app and the monitored host if versions differ; exact build IDs
+needn't match. See [updating the Pi integration](../README.md#optional-macos-menu-bar).
 
 ### Local sources
 
-A local source may set an absolute `tmuxDirectory`, the directory containing
-`tmux`. GUI launches do not load shell profiles. The child PATH is this directory
-followed by `/usr/bin:/bin:/usr/sbin:/sbin`; without it only that baseline is used.
-A directory cannot contain `:`. Other launch environment values are preserved
-except `TMUX` and `TMUX_PANE`; the selector is always explicit. Local sources
-must not set `host`.
+Choose **Add Local** for tmux on this Mac. The ordinary server name is
+`default`; choose `workmux` for the separate Workmux server. Use **Advanced**
+for a different server, an absolute socket path or tool overrides. The app
+runs the watcher directly, without a shell or an attached client.
 
 ### SSH sources
 
-An SSH source adds `"host": "devbox"`, naming an existing, trusted SSH config
-alias. Use an alias made from ASCII letters, digits, dots, underscores and
-hyphens, beginning with a letter or digit; do not include a username, port,
-address expression or SSH options. Configure connection details in your existing
-SSH configuration, not in `sources.json`. `tmuxDirectory` is local-only and is
-rejected for SSH sources.
+Choose **Add SSH** and enter an existing trusted host alias such as `devbox`.
+Use ASCII letters, digits, dots, underscores and hyphens, starting with a
+letter or digit. Set the username, port, identity and any proxy commands in
+your existing SSH configuration, not in the alias field. Check the suggested
+label and choose the tmux server on that host.
 
-Before adding a source:
+The app contacts only sources you choose. It runs system `/usr/bin/ssh` without
+a terminal, uses your SSH configuration, agent and known hosts, and requires
+noninteractive authentication and strict host-key verification. It doesn't
+store credentials, accept new host keys or enumerate hosts. Configure trust
+and unlock any required key outside the app. Don't disable host verification.
+A failed SSH connection alone can't establish an authentication failure.
 
-1. Install Workmux and tmux on the target and enable the intended tmux server.
-   Use the remote absolute Workmux path in `executable`; use `server: "default"`
-   for a normal shell's tmux server, not automatically `server: "workmux"`.
-2. Verify the host's identity and configure its known-host entry outside the app.
-   Authentication must already work noninteractively, for example through a
-   configured key and an available, unlocked SSH agent. The app does not prompt,
-   accept unknown host keys, store passwords or edit SSH settings.
-3. Check the alias and read-only producer from a terminal, substituting your
-   alias, remote executable and selector:
+### Tool lookup and Advanced
 
-   ```sh
-   /usr/bin/ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
-     -o UpdateHostKeys=no -o VerifyHostKeyDNS=no devbox \
-     "'/absolute/path/to/workmux' '--server=default' 'agent' 'list' '--json'"
-   ```
+The app looks for `workmux` and `tmux` **on the selected machine** when
+connecting. It uses a fixed login-shell lookup, so use only trusted shell
+startup files and SSH configurations. Startup scripts should not prompt or
+print banners to stdout. After lookup, one watcher streams the fixed
+`agent watch --json` operation. SSH arguments are individually quoted; there
+are no editable command templates.
 
-   This passes one remote-command string, with each remote argument single-quoted.
-   For customized manual commands, quoting for the local and remote shells is
-   separate: protect the outer string from local expansion and encode embedded
-   remote single quotes as `'\''`. Local argv boundaries alone do not preserve
-   remote arguments. The app handles both levels automatically, keeping paths
-   and selectors containing spaces or shell metacharacters literal.
+If a tool isn't found, open **Settings…** and use **Advanced**. Specify the
+absolute Workmux executable on that machine to skip automatic lookup. If tmux
+isn't on the watcher's PATH, specify the directory containing `tmux`, not
+the file itself. On a Mac launched from Finder, don't assume your interactive
+shell's PATH is available. Paths are literal; don't use `~` or shell variables.
 
-   The remote noninteractive environment must find `tmux` on PATH and print only
-   the JSON result on stdout. Fix shell startup banners or missing remote tools
-   before using the app.
+## Read the menu
 
-The app starts the system `/usr/bin/ssh` without a PTY, with noninteractive
-authentication and strict host-key checking. One SSH child streams the fixed
-`agent watch --json` operation per source; it does not reconnect every refresh.
-No arbitrary command templates, embedded SSH client, discovery, or forwarding
-service is provided. Use only SSH configurations you trust, including any
-proxy commands they contain.
+The app icon is always first. Each category appears **once**, in this order:
 
-## Operation and current limits
+| Glyph | Meaning |
+| --- | --- |
+| ♥ | At least one working agent |
+| ▲ | An agent needs attention or there's a visible native window alert |
+| ✓ | Finished |
 
-One child per source runs only the fixed `agent watch --json` operation. Local
-children use argv directly, never a shell. SSH uses local argv and one remote
-shell command with each argument quoted separately. Each valid full snapshot
-updates the menu, including while closed. Linked locations remain visible but
-a pane counts once per source; identical pane IDs on different sources count
-independently. Empty means a successful empty snapshot, not a failed connection.
-Idle team members are visible without contributing to activity totals.
+For example, `♥ ▲ ✓` can come from three agents in one window. A question
+during a run replaces that agent's heart with a triangle until answered or
+cancelled, even if tmux clears the window's bell. A settled run shows only
+while a native alert is pending. An alert masked by an agent doesn't add
+another triangle. With no activity and all sources healthy, only the icon
+remains. `? 1` means one source is unavailable or connecting; it's not an
+agent count.
 
-A failed child, invalid stream or freshness timeout marks only that source
-**Offline**, removes its rows and counts, and retries automatically; healthy
-sources continue. A source must deliver its first valid frame within 30 seconds
-of launch and another within 30 seconds of each valid frame. Receipt time is
-measured locally with a monotonic clock that includes sleep, not a remote clock.
-On wake, the app rechecks freshness immediately; it does not restart sources
-that are still fresh. Unavailable sources have unknown counts, never zero.
+Open the menu for totals and locations grouped by source and session. Linked
+panes keep all their locations but count once per source. A window-only
+alert doesn't count as an agent. Idle teammates are dim and don't contribute
+to totals. A teammate's `!` indicates context use: amber at 50–<65%, red at
+65% or above. A stale publisher has stopped renewing active reports for
+45 seconds; its activity is excluded even if the source is healthy.
 
-Retries use independent capped exponential backoff with random jitter: the first
-wait is 0.5–1 second, then 1–2, 2–4, 4–8 and 8–16 seconds, capped at 15–30 seconds.
-Any valid frame, including an empty snapshot, resets the backoff. The previous
-child is stopped and reaped before any replacement starts; cleanup can extend
-the wait. Choose **Reload** to reconnect manually after validating the settings.
-Reload, source removal and **Quit Workmux** invalidate old callbacks and cancel
-pending retries. Normal macOS application termination waits for owned children
-to be cancelled and reaped before exit.
+The menu is read-only. It doesn't focus a pane, clear an alert, request
+notification permission or replay events. [Pi desktop notifications](../README.md#terminal-setup)
+travel separately through the terminal.
 
-Activity mirrors Workmux's live alert semantics, not a durable inbox; finished
-does not imply success. Missing remote Workmux, authentication or host-key
-failures, unexpected stdout and connection loss all make that source unavailable;
-none are a successful empty result. The app drains but does not retain stderr.
-Use the terminal check above for diagnosis; do not disable host verification.
+## Settings and recovery
 
-Offline fake-SSH tests cover command arguments and connection failures without
-accounts or network access. Hosted builds verify compilation, tests and archive
-structure, not real SSH connectivity, Finder launch, menu visuals, VoiceOver,
-closed-menu redraws, macOS 13 runtime behavior or sleep/wake. Those checks remain
-pending until tested on a Mac.
+- **Settings…** edits saved sources. Labels and order update without reconnecting.
+  Editing a connection replaces only its watcher. Removing a source stops
+  monitoring, not tmux; use **Undo** to restore it. Invalid settings or a
+  failed write leave working monitoring in place.
+- On connection failure or 30 seconds without a valid frame, the app removes
+  just that source from live results. It measures receipt time locally and
+  rechecks on wake. Transient failures retry with randomized backoff capped
+  at 30 seconds. Use **Retry Now** rather than restarting the app. A protocol
+  mismatch needs an update before retrying.
+- The previous child is reaped before replacement. **Quit** cancels pending
+  lookups, watchers and retries and waits for cleanup.
+
+The app stores settings atomically in
+`~/Library/Application Support/WorkmuxMenu/sources.json`.
+The [example](sources.example.json) shows the file shape. Each source has
+a generated `id`, unique `label`, `kind` (`local` or `ssh`), exactly one
+`server` or absolute `socket`, and a `host` for SSH only. Omit `executable`
+for automatic lookup. Optional `tmuxDirectory` is an absolute directory
+without `:` on the monitored machine. Nulls, unknown keys, duplicate IDs or
+labels, files over 1 MiB and more than 64 sources are rejected. Use one source
+per distinct server; aliases aren't deduplicated. Keep settings and activity
+payloads out of logs; labels and paths can be sensitive.
