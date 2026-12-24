@@ -11,6 +11,7 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
     case duplicateLabel
     case tooManySources
     case cannotCreate
+    case cannotSave
 
     public var userMessage: String {
         switch self {
@@ -22,25 +23,26 @@ public enum LocalSettingsError: Error, Equatable, Sendable {
         case .duplicateLabel: return "Source labels must be unique. The active configuration was kept."
         case .tooManySources: return "Settings allow at most 64 sources. The active configuration was kept."
         case .cannotCreate: return "The settings file could not be created or opened."
+        case .cannotSave: return "Settings could not be saved. The active configuration was kept."
         }
     }
 }
 
-public enum SourceKind: String, Equatable, Sendable {
+public enum SourceKind: String, Codable, Equatable, Sendable {
     case local
     case ssh
 }
 
 public struct LocalSource: Equatable, Sendable {
-    public let id: String
-    public let label: String
-    public let kind: SourceKind
+    public let settings: SourceSettings
     public let command: ActivityWatchCommand
 
-    public init(id: String, label: String, kind: SourceKind = .local, command: ActivityWatchCommand) {
-        self.id = id
-        self.label = label
-        self.kind = kind
+    public var id: String { settings.id }
+    public var label: String { settings.label }
+    public var kind: SourceKind { settings.kind }
+
+    public init(settings: SourceSettings, command: ActivityWatchCommand) {
+        self.settings = settings
         self.command = command
     }
 }
@@ -108,18 +110,27 @@ public struct LocalSettingsStore: Sendable {
         let document: SourceDocument
         do {
             document = try JSONDecoder().decode(SourceDocument.self, from: data)
+        } catch LocalSettingsError.invalidSource {
+            throw LocalSettingsError.invalidSource
         } catch {
             throw LocalSettingsError.invalidFormat
         }
-        guard document.sources.count <= Self.maximumSources else {
+        return try configuration(settings: document.sources)
+    }
+
+    /// Builds one complete candidate without reading, writing or probing tools.
+    /// Unreachable hosts and missing executables are runtime concerns, not
+    /// reasons to discard otherwise valid editable settings.
+    public func configuration(settings: [SourceSettings]) throws -> LocalSourceConfiguration {
+        guard settings.count <= Self.maximumSources else {
             throw LocalSettingsError.tooManySources
         }
         var ids = Set<String>()
         var labels = Set<String>()
         var sources: [LocalSource] = []
-        for entry in document.sources {
-            guard validLabel(entry.id), validLabel(entry.label),
-                  let kind = SourceKind(rawValue: entry.kind), absolutePath(entry.executable),
+        for entry in settings {
+            let kind = entry.kind
+            guard validLabel(entry.id), validLabel(entry.label), absolutePath(entry.executable),
                   (entry.server != nil) != (entry.socket != nil) else {
                 throw LocalSettingsError.invalidSource
             }
@@ -168,9 +179,48 @@ public struct LocalSettingsStore: Sendable {
             } catch {
                 throw LocalSettingsError.invalidSource
             }
-            sources.append(LocalSource(id: entry.id, label: entry.label, kind: kind, command: command))
+            sources.append(LocalSource(settings: entry, command: command))
         }
+        _ = try encoded(settings: settings)
         return LocalSourceConfiguration(sources: sources)
+    }
+
+    /// Validates before touching disk and replaces the file atomically. Return
+    /// the same candidate only after writing succeeds, so the caller can apply
+    /// its connection diff without a second read or partial commit.
+    public func save(settings: [SourceSettings]) throws -> LocalSourceConfiguration {
+        let candidate = try configuration(settings: settings)
+        let data = try encoded(settings: settings)
+        do {
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                    throw LocalSettingsError.cannotSave
+                }
+            } catch let error as NSError where error.domain == NSCocoaErrorDomain
+                && (error.code == CocoaError.fileReadNoSuchFile.rawValue
+                    || error.code == CocoaError.fileNoSuchFile.rawValue) {
+                // Missing is the normal first-save case. Never replace a
+                // directory or symlink with a newly generated settings file.
+            }
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw LocalSettingsError.cannotSave
+        }
+        return candidate
+    }
+
+    private func encoded(settings: [SourceSettings]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data: Data
+        do { data = try encoder.encode(SourceDocument(sources: settings)) }
+        catch { throw LocalSettingsError.invalidFormat }
+        guard data.count <= Self.maximumBytes else { throw LocalSettingsError.tooLarge }
+        return data
     }
 
     /// Used only by the explicit Open Settings action. Never replace an existing
@@ -204,34 +254,54 @@ public struct LocalSettingsStore: Sendable {
     }
 }
 
-private struct SourceDocument: Decodable {
-    let sources: [SourceEntry]
+private struct SourceDocument: Codable {
+    let sources: [SourceSettings]
+
+    init(sources: [SourceSettings]) { self.sources = sources }
 
     init(from decoder: Decoder) throws {
         try requireKeys(decoder, allowed: ["sources"])
         let container = try decoder.container(keyedBy: Key.self)
-        sources = try container.decode([SourceEntry].self, forKey: Key("sources"))
+        sources = try container.decode([SourceSettings].self, forKey: Key("sources"))
     }
 }
 
-private struct SourceEntry: Decodable {
-    let id: String
-    let label: String
-    let kind: String
-    let executable: String
-    let server: String?
-    let socket: String?
-    let tmuxDirectory: String?
-    let host: String?
+/// Editable settings preserve intent separately from the fixed child command.
+/// The JSON shape is the current source schema, not an executable template.
+public struct SourceSettings: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var label: String
+    public var kind: SourceKind
+    public var executable: String
+    public var server: String?
+    public var socket: String?
+    public var tmuxDirectory: String?
+    public var host: String?
 
-    init(from decoder: Decoder) throws {
+    public init(id: String, label: String, kind: SourceKind, executable: String,
+                server: String? = nil, socket: String? = nil,
+                tmuxDirectory: String? = nil, host: String? = nil) {
+        self.id = id
+        self.label = label
+        self.kind = kind
+        self.executable = executable
+        self.server = server
+        self.socket = socket
+        self.tmuxDirectory = tmuxDirectory
+        self.host = host
+    }
+
+    public init(from decoder: Decoder) throws {
         try requireKeys(decoder, allowed: [
             "id", "label", "kind", "executable", "server", "socket", "tmuxDirectory", "host"
         ])
         let container = try decoder.container(keyedBy: Key.self)
         id = try container.decode(String.self, forKey: Key("id"))
         label = try container.decode(String.self, forKey: Key("label"))
-        kind = try container.decode(String.self, forKey: Key("kind"))
+        guard let decodedKind = SourceKind(rawValue: try container.decode(String.self, forKey: Key("kind"))) else {
+            throw LocalSettingsError.invalidSource
+        }
+        kind = decodedKind
         executable = try container.decode(String.self, forKey: Key("executable"))
         // Present-but-null selectors are mistakes, not an omitted selector.
         if container.contains(Key("server")) {

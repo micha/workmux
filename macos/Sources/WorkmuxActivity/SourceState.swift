@@ -14,6 +14,9 @@ public enum SourceState: Equatable, Sendable {
 public struct SourceFailure: Equatable, Sendable {
     public enum Reason: Equatable, Sendable {
         case launchFailed
+        case workmuxNotFound
+        case tmuxNotFound
+        case lookupFailed
         case decodingFailed
         case unsupportedVersion
         case timedOut
