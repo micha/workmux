@@ -2,7 +2,6 @@
 
 import importlib.util
 import json
-import math
 import os
 import re
 import selectors
@@ -10,11 +9,13 @@ import shlex
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .layouts import Cell, LAYOUTS, content_needs_balance, parse_layout, protect_sidebar, window_layout
+from .activity_model import (AGENT_VALUES, AgentActivity, PaneReport, Window, WindowAlert,
+                             read_activity)
 
 if TYPE_CHECKING:
     from .integration import EnableResult
@@ -32,72 +33,7 @@ class Session:
     checkout_max_depth: int | None = None
 
 
-AGENT_STATES = ("idle", "working", "attention", "finished")
-_AGENT_PRIORITY = {"finished": 1, "working": 2, "attention": 3}
-
-
-@dataclass(frozen=True)
-class Window:
-    session: str
-    id: str
-    index: int
-    name: str
-    state: str
-    pane: str | None = None
-    roots: tuple[str | None, ...] = ()
-    title: str | None = None
-    pane_index: int | None = None
-    # Visible agent panes with their own roots; this window aggregates them.
-    agents: tuple["Window", ...] = ()
-    # Utilization is accepted only for a verified live team pane, not a window.
-    team_context: float | None = None
-
-
-def _team_context(value: str, launch: str, pid: int) -> float | None:
-    try:
-        report = json.loads(value)
-    except (ValueError, TypeError):
-        return None
-    if (not isinstance(report, dict) or report.get("launch") != launch
-            or type(report.get("pid")) is not int or report["pid"] != pid):
-        return None
-    percent = report.get("percent")
-    if type(percent) not in (int, float) or percent < 0:
-        return None
-    try:
-        return float(percent) if math.isfinite(percent) else None
-    except OverflowError:
-        return None
-
-
-def _agent_state(value: str, alive: dict[int, bool]) -> str | None:
-    try:
-        report = json.loads(value)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(report, dict):
-        return None
-    state = report.get("state")
-    if not isinstance(state, str) or state not in _AGENT_PRIORITY:
-        return None
-    pid = report.get("pid")
-    if pid is not None:
-        if type(pid) is not int or pid <= 0:
-            return None
-        if pid not in alive:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                alive[pid] = False
-            except PermissionError:
-                alive[pid] = True
-            except (OSError, OverflowError):
-                alive[pid] = False
-            else:
-                alive[pid] = True
-        if not alive[pid]:
-            return None
-    return state
+AGENT_STATES = AGENT_VALUES
 
 
 _PANE_BORDER_VISIBLE = ("#{?#{m:*-floating,#{pane-border-status}},#{pane_floating_flag},"
@@ -134,6 +70,8 @@ class ActivitySnapshot:
     windows: list[Window]
     publisher: str | None
     indicators: dict[tuple[str, str], str]
+    agents: list[AgentActivity] = field(default_factory=list)
+    alerts: list[WindowAlert] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -209,97 +147,13 @@ def _activity_snapshot(output: str) -> ActivitySnapshot:
             if sidebar == "1" and dead != "1":
                 publishers.add(pane)
     publisher = min(publishers, key=lambda pane: int(pane[1:]), default=None)
-    return ActivitySnapshot(_attention_windows("\n".join(rows)), publisher, indicators)
-
-
-def _agent_title(pane_index: str, title: str, border: str) -> str | None:
-    # The stock border repeats the number and may include mouse controls.
-    stock = f'{pane_index}#[default] "{title}"'
-    base = border.strip().removeprefix("#[reverse]")
-    if base == stock or base.startswith(stock + "#[align=right]#[range=control|"):
-        return title.strip() or None
-    # tmux styles are not text; doubled hashes escape literal style markers.
-    plain = re.sub(r"##|#\[[^\]]*\]", lambda match: "#" if match[0] == "##" else "", border)
-    return plain.strip() or title.strip() or None
+    projection = read_activity("\n".join(rows))
+    return ActivitySnapshot(projection.windows, publisher, indicators,
+                            projection.agents, projection.alerts)
 
 
 def _attention_windows(output: str) -> list[Window]:
-    from .teams import _ID, _Slot, _decode_team
-
-    windows = {}
-    roots = {}
-    agents = {}
-    alive = {}
-    assignments = {}
-    registrations = {}
-    roles = {}
-    for line in output.split("\n"):
-        fields = line.split("\t", 17)
-        if len(fields) != 18:
-            continue
-        metadata, leader, expected, registration, valid, context = fields[:6]
-        session, window, index, flags, pane, sidebar, dead, report, pane_index, title, border, name = fields[6:]
-        try:
-            index = int(index)
-        except ValueError:
-            continue
-        key = (session, window)
-        native = "alert" if any(flag in flags for flag in "!#~") else "idle"
-        current = windows.get(key, Window(session, window, index, name, native))
-        state = _agent_state(report, alive) if sidebar != "1" and dead != "1" else None
-        role = None
-        percent = None
-        if valid == "1" and sidebar != "1" and dead != "1" and re.fullmatch(_ID, expected):
-            if metadata not in assignments:
-                try:
-                    assignments[metadata] = _decode_team(metadata)[0]
-                except WorkmuxError:
-                    assignments[metadata] = []
-            if pane in assignments[metadata]:
-                identity = (leader, expected, registration)
-                if identity not in registrations:
-                    registrations[identity] = _Slot(*identity).pid()
-                if registrations[identity] is not None:
-                    role = assignments[metadata].index(pane)
-                    roles[(session, window, pane)] = role
-                    percent = _team_context(context, expected, registrations[identity])
-        pane_roots = []
-        if state:
-            data = json.loads(report)
-            reported = data.get("roots", [data.get("root")])
-            if not isinstance(reported, list) or not reported:
-                reported = [None]
-            for root in reported:
-                root = root if isinstance(root, str) and os.path.isabs(root) else None
-                if root not in pane_roots:
-                    pane_roots.append(root)
-                if root not in roots.setdefault(key, []):
-                    roots[key].append(root)
-        # Passive states classify pending alerts; working remains visible alone.
-        if state in ("attention", "finished") and native != "alert":
-            state = None
-        if state is None and role is not None:
-            state = "idle"
-        if state:
-            agent = Window(session, window, index, name, state, pane,
-                        roots=tuple(pane_roots) if any(root is not None for root in pane_roots) else (),
-                        title=_agent_title(pane_index, title, border),
-                        pane_index=int(pane_index) if pane_index.isdecimal() else None,
-                        team_context=percent)
-            agents.setdefault(key, []).append(agent)
-            if _AGENT_PRIORITY.get(state, 0) > _AGENT_PRIORITY.get(current.state, 0):
-                current = agent
-        windows[key] = current
-
-    def agent_order(agent: Window) -> tuple[int, int]:
-        role = roles.get((agent.session, agent.id, agent.pane))
-        return (0, role) if role is not None else (1, -_AGENT_PRIORITY[agent.state])
-
-    return sorted((replace(window, agents=tuple(sorted(agents.get(key, ()), key=agent_order)),
-                           team_context=None, roots=tuple(roots.get(key, ()))
-                           if any(root is not None for root in roots.get(key, ())) else ())
-                   for key, window in windows.items() if window.state != "idle" or agents.get(key)),
-                  key=lambda window: (window.session, window.index))
+    return read_activity(output).windows
 
 
 @dataclass(frozen=True)
@@ -526,15 +380,13 @@ class Tmux:
         if state == "idle":
             self.run("set-option", "-pu", "-t", pane.id, "@workmux-agent")
         else:
-            report = {"state": state}
+            report = {"phase": state if state in ("working", "waiting") else "idle",
+                      "settlement": state if state in ("completed", "error", "interrupted") else None}
             if pid is not None:
                 report["pid"] = pid
             if roots:
                 normalized = sorted({os.path.realpath(path) for path in roots})
-                if len(normalized) == 1:
-                    report["root"] = normalized[0]
-                else:
-                    report["roots"] = normalized
+                report["roots"] = normalized
             self.run("set-option", "-p", "-t", pane.id, "@workmux-agent", json.dumps(report))
 
     def attention_windows(self) -> list[Window]:

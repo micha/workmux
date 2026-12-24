@@ -11,7 +11,8 @@ import tempfile
 import time
 
 from .checkouts import CheckoutCache
-from .core import ActivitySnapshot, Session, Tmux, Window, WorkmuxError
+from .core import (ActivitySnapshot, AgentActivity, PaneReport, Session, Tmux, Window,
+                   WindowAlert, WorkmuxError)
 from .git_status import GitStatus, GitStatusCache
 
 
@@ -38,6 +39,8 @@ def _encode(snapshot: SidebarSnapshot) -> str:
     return json.dumps({"sessions": [asdict(session) for session in snapshot.sessions],
                        "windows": [asdict(window) for window in activity.windows], "publisher": activity.publisher,
                        "indicators": _rows(activity.indicators),
+                       "agents": [asdict(agent) for agent in activity.agents],
+                       "alerts": [asdict(alert) for alert in activity.alerts],
                        "checkout_windows": _rows(snapshot.checkout_windows),
                        "checkouts": snapshot.checkouts,
                        "git_statuses": {key: asdict(status) if status is not None else None
@@ -46,9 +49,15 @@ def _encode(snapshot: SidebarSnapshot) -> str:
                       separators=(",", ":"))
 
 
+def _agent(agent: dict) -> AgentActivity:
+    report = agent["report"]
+    return AgentActivity(**{**agent, "report": PaneReport(**{**report, "roots": tuple(report["roots"])})
+                            if report is not None else None})
+
+
 def _window(window: dict) -> Window:
     return Window(**{**window, "roots": tuple(window["roots"]),
-                     "agents": tuple(map(_window, window["agents"]))})
+                     "agents": tuple(map(_agent, window["agents"]))})
 
 
 def _decode(contents: str) -> SidebarSnapshot:
@@ -56,7 +65,9 @@ def _decode(contents: str) -> SidebarSnapshot:
     return SidebarSnapshot(
         [Session(**session) for session in data["sessions"]],
         ActivitySnapshot([_window(window) for window in data["windows"]], data["publisher"],
-                         {(session, window): state for session, window, state in data["indicators"]}),
+                         {(session, window): state for session, window, state in data["indicators"]},
+                         [_agent(agent) for agent in data["agents"]],
+                         [WindowAlert(**alert) for alert in data["alerts"]]),
         {(session, path): window for session, path, window in data["checkout_windows"]},
         {session: tuple(paths) for session, paths in data["checkouts"].items()},
         {key: GitStatus(tuple(status["states"]), status["head"]) if status is not None else None
@@ -132,7 +143,7 @@ class _SharedFile:
         # selector: aliases converge and restarted servers never inherit state.
         key = hashlib.sha256(os.fsencode(identity)).hexdigest()
         uid = os.getuid()
-        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v3-{uid}"
+        directory = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"workmux-sidebar-v4-{uid}"
         directory.mkdir(mode=0o700, exist_ok=True)
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:

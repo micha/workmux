@@ -5,7 +5,8 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from workmux.core import Session, Tmux, _team_context
+from workmux.core import Session, Tmux
+from workmux.activity_model import team_context as _team_context
 from workmux.sidebar import SidebarRow, draw_row, sidebar_rows
 
 
@@ -72,7 +73,7 @@ class TeamContextSnapshotTests(unittest.TestCase):
         for fields in cases:
             with self.subTest(fields=fields):
                 [parent] = self.snapshot("1\t\t" + self.row(
-                    self.context(), report='{"state":"working"}', **fields)).windows
+                    self.context(), report='{"phase":"working","settlement":null}', **fields)).windows
                 self.assertIsNone(parent.team_context)
                 self.assertIsNone(parent.agents[0].team_context)
         for fields in ({"sidebar": "1"}, {"dead": "1"}):
@@ -86,7 +87,8 @@ class TeamContextSnapshotTests(unittest.TestCase):
         for state in ("working", "attention", "finished"):
             for flags in ("*", "!"):
                 with self.subTest(state=state, flags=flags):
-                    report = json.dumps({"state": state})
+                    report = json.dumps({"phase": "working" if state == "working" else "idle",
+                                         "settlement": {"attention": "error", "finished": "completed"}.get(state)})
                     [parent] = self.snapshot("1\t\t" + self.row(self.context(), report=report,
                                                                    flags=flags)).windows
                     expected = state if state == "working" or flags == "!" else "idle"
