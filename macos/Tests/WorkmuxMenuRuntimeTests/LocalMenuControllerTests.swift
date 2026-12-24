@@ -17,7 +17,7 @@ final class LocalMenuControllerTests: XCTestCase {
         await controller.reload()
         let ready = await eventually { controller.presentation.state == .partiallyUnavailable
             && controller.presentation.sources.first?.isLive == true
-            && controller.presentation.sources.last?.state == .offline }
+            && controller.presentation.sources.last?.state.isRetrying == true }
         if ready {
             XCTAssertEqual(controller.presentation.counts, ActivityCounts(attention: 1, working: 1, finished: 1))
             XCTAssertEqual(controller.presentation.sources.first?.sessions.count, 2)
@@ -105,7 +105,7 @@ final class LocalMenuControllerTests: XCTestCase {
         let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL))
         await controller.reload()
         let ready = await eventually { controller.presentation.sources.first?.isLive == true
-            && controller.presentation.sources.last?.state == .offline }
+            && controller.presentation.sources.last?.state.isRetrying == true }
         if ready {
             XCTAssertEqual(controller.presentation.state, .partiallyUnavailable)
             XCTAssertEqual(controller.presentation.counts, ActivityCounts(attention: 1, working: 1, finished: 1))
