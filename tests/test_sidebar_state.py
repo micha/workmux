@@ -11,15 +11,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from workmux.core import ActivitySnapshot, Session, Tmux, Window
+from workmux.core import ActivitySnapshot, AgentActivity, PaneReport, Session, Tmux, Window
 from workmux.git_status import GitStatus
 from workmux.sidebar_state import SidebarSnapshot, SidebarState, _decode, _encode
 
 
 class SnapshotEncodingTests(unittest.TestCase):
     def test_current_schema_round_trips_sessions_windows_and_git_status(self):
-        agent = Window("$1", "@2", 1, "build", "working", "%3", ("/project",), "agent", 0,
-                       team_context=64.99)
+        agent = AgentActivity("$1", "@2", 1, "build", "%3",
+                              PaneReport("working", roots=("/project",)), role="lead",
+                              state="working", title="agent", pane_index=0, team_context=64.99)
         snapshot = SidebarSnapshot(
             sessions=[Session("$1", "project", "/project", 2)],
             activity=ActivitySnapshot([Window("$1", "@2", 1, "build", "working", agents=(agent,))],
@@ -42,10 +43,10 @@ class SnapshotEncodingTests(unittest.TestCase):
         })
         self.assertEqual(_decode(json.dumps(data)), snapshot)
         self.assertEqual(set(data), {"sessions", "windows", "publisher", "indicators", "checkout_windows",
-                                    "checkouts", "git_statuses", "previous_sessions"})
+                                    "checkouts", "git_statuses", "previous_sessions", "agents", "alerts"})
 
     def test_idle_team_agents_round_trip_without_promoting_parent_activity(self):
-        agents = tuple(Window("$1", "@2", 1, "team", "idle", f"%{index}",
+        agents = tuple(AgentActivity("$1", "@2", 1, "team", f"%{index}", state="idle",
                               title=role, pane_index=index, team_context=(None, 50, 65)[index])
                        for index, role in enumerate(("Lead", "Teammate 1", "Teammate 2")))
         for state in ("idle", "alert", "working"):
@@ -91,7 +92,7 @@ class SidebarSnapshotTests(unittest.TestCase):
         self.tmux.run("link-window", "-ds", first + ":", "-t", second + ":")
         directory = str(self.path / "checkout ' with spaces")
         self.tmux.run("set-option", "-w", "-t", window, "@workmux-checkout", json.dumps(directory))
-        self.tmux.run("set-option", "-p", "-t", first + ":", "@workmux-agent", '{"state":"working"}')
+        self.tmux.run("set-option", "-p", "-t", first + ":", "@workmux-agent", '{"phase":"working","settlement":null}')
         self.tmux.run("set-option", "-w", "-t", window, "pane-border-status", "bottom", ";",
                       "set-option", "-w", "-t", window, "pane-border-format", " [#{session_name}] ")
         pane = self.tmux.run("split-window", "-hd", "-t", window, "-P", "-F", "#{pane_id}", "sleep 60")
@@ -129,7 +130,7 @@ class SidebarSnapshotTests(unittest.TestCase):
         window = self.tmux.run("display-message", "-p", "-t", first + ":", "#{window_id}")
         self.tmux.run("set-option", "-w", "-t", window, "@workmux-checkout", json.dumps(str(checkout)))
         self.tmux.run("set-option", "-p", "-t", first + ":", "@workmux-agent",
-                      json.dumps({"state": "working", "roots": [str(directory)]}))
+                      json.dumps({"phase": "working", "settlement": None, "roots": [str(directory)]}))
         leader = self.state(self.tmux)
         alias = self.path / "socket alias"
         alias.symlink_to(self.tmux.socket)
@@ -234,7 +235,7 @@ state = SidebarState(Tmux(socket=sys.argv[1]))
 assert state.snapshot().sessions[0].name == 'before'
 os._exit(0)  # No state.close() on unexpected process termination.
 """, self.tmux.socket], check=True, timeout=5)
-        cache = self.path / f"workmux-sidebar-v3-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v4-{os.getuid()}"
         [orphan_lock] = list(cache.glob("*.lock"))
         orphan_data = orphan_lock.with_suffix(".json")
         self.assertTrue(orphan_data.is_file())
@@ -265,7 +266,7 @@ os._exit(0)  # No state.close() on unexpected process termination.
         self.assertFalse(any(path.exists() for path in (orphan_lock, orphan_data, temporary)))
 
     def test_non_private_cache_falls_back_without_changing_it(self):
-        cache = self.path / f"workmux-sidebar-v3-{os.getuid()}"
+        cache = self.path / f"workmux-sidebar-v4-{os.getuid()}"
         target = self.path / "keep"
         target.mkdir()
         cache.symlink_to(target)

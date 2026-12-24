@@ -20,7 +20,7 @@ def pane(pid="%1", *, sid="$1", wid="@4", index="2", flags="!", state="working",
          pane_index="0", team=None):
     fields = team or ["", "", "", "", "", ""]
     if report is None:
-        report = json.dumps({"state": state}) if state is not None else ""
+        report = json.dumps({"phase": "working" if state == "working" else "waiting" if state == "attention" else "idle", "settlement": "completed" if state == "finished" else None}) if state is not None else ""
     return "P\t" + "\t".join([*fields, sid, wid, index, flags, pid, sidebar, dead,
                                  report, pane_index, title, border, name])
 
@@ -71,12 +71,12 @@ class ActivityProjectionTests(unittest.TestCase):
         rows = [session(), pane("%1", state="attention", flags="*"),
                 pane("%2", state="finished", flags="*"),
                 pane("%3", state="working", flags="*"),
-                pane("%4", report='{"state":"working","pid":123}'),
-                pane("%5", dead="1"), pane("%6", sidebar="1"),
-                pane("%7", state=None), pane("%8", report="invalid")]
-        with patch("workmux.core.os.kill", side_effect=ProcessLookupError):
+                pane("%4", report='{"phase":"working","settlement":null,"pid":123}', flags="*"),
+                pane("%5", dead="1", flags="*"), pane("%6", sidebar="1", flags="*"),
+                pane("%7", state=None, flags="*"), pane("%8", report="invalid", flags="*")]
+        with patch("workmux.activity_model.os.kill", side_effect=ProcessLookupError):
             result = self.snapshot(*rows)
-        self.assertEqual([row["pane_id"] for row in result["agents"]], ["%3"])
+        self.assertEqual([row["pane_id"] for row in result["agents"]], ["%1", "%3"])
         self.assertEqual(self.snapshot(session(), pane(state=None)), {"version": 1, "agents": []})
 
     def test_verified_team_role_order_idle_context_and_stale_registration(self):
@@ -87,10 +87,10 @@ class ActivityProjectionTests(unittest.TestCase):
             return [metadata, "123", launch, registration or launch + ":456", "1",
                     json.dumps({"launch": launch, "pid": 456, "percent": percent})]
         rows = [session(), pane("%2", state="finished", flags="*", team=team(65)),
-                pane("%1", state=None, team=team(50)),
-                pane("%3", state="working", team=team()),
-                pane("%8", state=None, team=team()),
-                pane("%9", state="working", team=team()),
+                pane("%1", state=None, team=team(50), flags="*"),
+                pane("%3", state="working", team=team(), flags="*"),
+                pane("%8", state=None, team=team(), flags="*"),
+                pane("%9", state="working", team=team(), flags="*"),
                 pane("%2", sid="$2", state=None, team=team(registration="c" * 32 + ":456")),
                 session("$2", "second")]
         with patch("workmux.teams.process_details", return_value=(100, "S", 122, 123)) as identity:
@@ -101,7 +101,7 @@ class ActivityProjectionTests(unittest.TestCase):
         identity.assert_called_once_with(456)
 
     def test_sanitized_literal_labels_nullable_fields_and_private_data_exclusion(self):
-        report = json.dumps({"state": "working", "roots": ["/secret/checkouts"]})
+        report = json.dumps({"phase": "working", "settlement": None, "roots": ["/secret/checkouts"]})
         result = self.snapshot(session(name="group/π\x1b\x07"),
             pane(report=report, title="π\x1b\x9f #[bold] literal", name="win\t\x01\x7f", pane_index=""))
         row = result["agents"][0]

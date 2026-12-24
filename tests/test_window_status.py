@@ -20,8 +20,8 @@ class ActivitySnapshotTests(unittest.TestCase):
             row("%2", sidebar="1", window="@1"),
             row("%1", sidebar="1", dead="1", window="@2"),
             row("%0", sidebar="1", managed="", window="@3"),
-            row("%3", report='{"state":"working"}', indicator="old", name="name\twith tab"),
-            row("%4", flags="!", report='{"state":"attention"}', indicator="old"),
+            row("%3", report='{"phase":"working","settlement":null}', indicator="old", name="name\twith tab"),
+            row("%4", flags="!", report='{"phase":"waiting","settlement":null}', indicator="old"),
             "malformed",
         ])
         with patch.object(Tmux, "run", return_value=output) as run:
@@ -31,9 +31,10 @@ class ActivitySnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.publisher, "%2")
         self.assertEqual(snapshot.indicators, {("$0", "@0"): "old", ("$0", "@1"): "",
                                                 ("$0", "@2"): ""})
-        self.assertEqual(snapshot.windows, [Window("$0", "@0", 1, "work", "attention", "%4", agents=(
-            Window("$0", "@0", 1, "work", "attention", "%4"),
-            Window("$0", "@0", 1, "name\twith tab", "working", "%3")))])
+        self.assertEqual([(w.id, w.state, w.pane) for w in snapshot.windows],
+                         [("@0", "attention", "%4")])
+        self.assertEqual([(a.pane, a.state) for a in snapshot.windows[0].agents],
+                         [("%4", "attention"), ("%3", "working")])
 
     def test_empty_server_and_unmanaged_sidebars_have_no_publisher(self):
         for output in ("", row("%0", sidebar="1", managed="0")):
@@ -43,7 +44,7 @@ class ActivitySnapshotTests(unittest.TestCase):
             self.assertEqual(snapshot.indicators, {})
 
     def test_window_name_tabs_survive_extended_snapshot(self):
-        with patch.object(Tmux, "run", return_value=row("%0", report='{"state":"working"}',
+        with patch.object(Tmux, "run", return_value=row("%0", report='{"phase":"working","settlement":null}',
                                                         name="name\twith tab")):
             snapshot = Tmux().activity_snapshot()
         self.assertEqual(snapshot.windows[0].name, "name\twith tab")
