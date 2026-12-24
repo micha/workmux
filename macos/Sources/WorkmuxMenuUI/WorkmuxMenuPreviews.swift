@@ -3,29 +3,51 @@ import SwiftUI
 import WorkmuxActivity
 import WorkmuxMenuPresentation
 
-/// Synthetic activity is only used by these DEBUG previews. Normal launch
-/// loads explicit settings and never selects these samples.
+/// Synthetic activity is confined to DEBUG previews, never normal launch.
 @MainActor
 private struct WorkmuxMenuPreviews: PreviewProvider {
     static var previews: some View {
         Group {
-            preview(MenuPresentation(), name: "No sources · normal launch")
+            connectionPreviews
+            activityPreviews
+        }
+    }
+
+    private static var connectionPreviews: some View {
+        Group {
+            preview(MenuPresentation(), name: "No sources · Add Local or SSH")
             preview(MenuPresentation(sources: [
                 MenuSource(id: "local", label: "Local", state: .connecting)
             ]), name: "Connecting · unknown counts")
             preview(MenuPresentation(sources: [
-                MenuSource(id: "local", label: "Local", state: .offline)
-            ]), name: "Offline · unknown counts")
-            preview(MenuPresentation(sources: [liveSource(agents: [])]), name: "Live · empty")
+                MenuSource(id: "local", label: "Local", state: .retrying(
+                    SourceFailure(reason: .timedOut, recovery: .retry), retryAt: .seconds(10)))
+            ]), name: "Reconnecting · Retry Now")
+            preview(MenuPresentation(sources: [
+                MenuSource(id: "local", label: "Local", state: .intervention(
+                    SourceFailure(reason: .unsupportedVersion, recovery: .update)))
+            ]), name: "Incompatible · update guidance")
+        }
+    }
+
+    private static var activityPreviews: some View {
+        Group {
+            preview(MenuPresentation(sources: [liveSource(agents: [])]), name: "Live · icon only")
             preview(MenuPresentation(sources: [liveSource(agents: [
                 agent(0, title: "Idle team member · elevated context", state: .idle, context: 50),
                 agent(1, title: "Idle team member · high context", state: .idle, context: 65)
             ])]), name: "Idle · undimmed context")
-            preview(MenuPresentation(sources: [liveSource(agents: sampleAgents)]), name: "Activity · thresholds and fallback")
+            preview(MenuPresentation(sources: [liveSource(agents: sampleAgents)]), name: "All activity · thresholds and fallback")
+            preview(MenuPresentation(sources: [liveSource(agents: [], alerts: [nativeAlert])]), name: "Native window alert · no agent")
+            preview(MenuPresentation(sources: [liveSource(agents: [
+                agent(0, title: "Expired ordinary report", state: nil, stale: true),
+                agent(1, title: "Expired team report", state: .idle, context: 65, stale: true)
+            ], alerts: [nativeAlert])]), name: "Stale diagnostics · healthy source")
             preview(MenuPresentation(sources: [
                 liveSource(agents: sampleAgents),
-                MenuSource(id: "other", label: "Other source", state: .offline)
-            ]), name: "Partially unavailable")
+                MenuSource(id: "other", label: "Other source", state: .retrying(
+                    SourceFailure(reason: .endOfFile, recovery: .retry), retryAt: .seconds(10)))
+            ]), name: "Live activity · one unknown source")
             preview(MenuPresentation(sources: [liveSource(agents: (0..<150).map {
                 agent($0, title: String(repeating: "長い題名 🧑🏽‍💻 café [literal] *text* · ", count: 8), state: .working)
             })]), name: "150 rows · long Unicode · scroll")
@@ -37,7 +59,8 @@ private struct WorkmuxMenuPreviews: PreviewProvider {
             WorkmuxMenuLabel(presentation: presentation)
             WorkmuxMenuView(
                 model: MenuModel(presentation: presentation),
-                actions: MenuActions(openSettings: {}, reload: {}, quit: {})
+                actions: MenuActions(
+                    addLocal: {}, addSSH: {}, settings: {}, edit: { _ in }, retry: { _ in }, quit: {})
             )
         }
         .padding()
@@ -53,13 +76,18 @@ private struct WorkmuxMenuPreviews: PreviewProvider {
         ]
     }
 
-    private static func liveSource(agents: [ActivityAgent]) -> MenuSource {
+    private static var nativeAlert: ActivityAlert {
+        try! ActivityAlert(sessionID: "$1", sessionName: "Session · 開発", windowID: "@0",
+                           windowIndex: 0, windowName: "Window with a native alert", visible: true)
+    }
+
+    private static func liveSource(agents: [ActivityAgent], alerts: [ActivityAlert] = []) -> MenuSource {
         MenuSource(
             id: "local",
             label: "Local · 開発 [literal]",
             state: .live(SourceActivity(
                 id: SourceConnectionID(sourceID: "local"),
-                snapshot: try! ActivitySnapshot(agents: agents)
+                snapshot: try! ActivitySnapshot(serverID: "preview-server", agents: agents, alerts: alerts)
             ))
         )
     }
@@ -67,11 +95,15 @@ private struct WorkmuxMenuPreviews: PreviewProvider {
     private static func agent(
         _ index: Int,
         title: String?,
-        state: ActivityState,
-        context: Double? = nil
+        state: ActivityState?,
+        context: Double? = nil,
+        stale: Bool = false
     ) -> ActivityAgent {
-        // Constant, valid identifiers keep failures in this harness immediate.
-        try! ActivityAgent(
+        let phase: ActivityPhase = stale ? .working
+            : state == .attention ? .waiting : state == .working ? .working : .idle
+        let role: ActivityRole? = context != nil || state == .idle ? .teammate1 : nil
+        // Constant, valid identifiers make preview fixture failures immediate.
+        return try! ActivityAgent(
             sessionID: index < 75 ? "$1" : "$2",
             sessionName: index < 75 ? "Session · 開発" : "Second session · 🧪",
             windowID: "@\(index / 4)",
@@ -80,8 +112,12 @@ private struct WorkmuxMenuPreviews: PreviewProvider {
             paneID: "%\(index)",
             paneIndex: index % 4,
             title: title,
-            state: state,
-            teamContext: context
+            phase: phase,
+            settlement: state == .finished ? .completed : nil,
+            health: stale ? .stale : state == .idle ? nil : .current,
+            role: role,
+            teamContext: context,
+            state: state
         )
     }
 }
