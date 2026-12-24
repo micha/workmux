@@ -51,13 +51,15 @@ public struct WorkmuxMenuView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Workmux Activity")
                     .font(.headline)
-                Text(verbatim: model.presentation.countsDescription)
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(verbatim: model.presentation.summary)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !model.presentation.sources.isEmpty {
+                    Text(verbatim: model.presentation.countsDescription)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: model.presentation.summary)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let notice = model.presentation.notice {
                     Text(verbatim: notice)
                         .font(.caption)
