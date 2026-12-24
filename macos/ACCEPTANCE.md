@@ -1,21 +1,21 @@
 # Mac desktop acceptance
 
-Use this checklist for one reviewed revision. These are operator-run checks, not
-an installer or an automated desktop test. **Hosted CI and desktop checks for
-the final revision are PENDING until their evidence is recorded.** A successful
-older build, fake-SSH test or preview does not pass a live desktop check.
+Test **one reviewed revision**. Hosted CI, Linux fixtures and previews aren't
+substitutes for Finder launch, a real SSH connection or a closed status item.
+Record untested checks as **PENDING**. Use a disposable macOS test account
+with no WorkmuxMenu settings and an already trusted SSH alias to Lima. Never
+change a real user's configuration, attach to their tmux server or bypass SSH
+host-key checks. Changing shell `HOME` doesn't isolate a Finder launch.
 
-## 1. Match the reviewed build
+## 1. Verify the build
 
-Record the full reviewed commit, Actions run URL/conclusion, artifact name,
-runner label/architecture, and Swift/Xcode versions. The artifact must be
-`WorkmuxMenu-FULL_COMMIT-ARCHITECTURE` from that exact commit; retention is seven
-days. Match the Mac's architecture (`uname -m`). Extract the artifact download,
-then its enclosed app zip, into a temporary directory.
-
-If the artifact expired or macOS blocks this unsigned, unnotarized app, build
-locally instead; do not remove quarantine or weaken system protections. Use a
-separate clean checkout on the Mac, not a shared Lima checkout. In its root:
+Record the full commit, Actions run URL and conclusion, runner label and
+architecture, Swift and Xcode versions, and artifact name
+`WorkmuxMenu-FULL_COMMIT-ARCHITECTURE`. Extract the download, then its app zip,
+in a temporary directory. Match `uname -m`. Artifacts expire after seven days.
+If unavailable or macOS blocks this unsigned build, build locally from a clean,
+separate checkout on the Mac; never weaken system protections or use a shared
+Lima checkout:
 
 ```sh
 reviewed=REPLACE_WITH_FULL_REVIEWED_COMMIT
@@ -26,44 +26,29 @@ swift test --package-path macos &&
 scripts/build-macos-app.sh
 ```
 
-Record `swift --version`, `xcodebuild -version`, architecture and test results.
-Earlier hosted checks used `macos-15` arm64, Swift 6.1.2 and Xcode 16.4; those are
-not evidence for the final revision or a different local toolchain.
-The script verifies the extracted executable, revision, architecture and
-menu-only plist and writes `macos/dist/WorkmuxMenu-FULL_COMMIT-ARCHITECTURE.zip`;
-it neither installs nor launches the app. This reproduces the build procedure
-and revision, not necessarily byte-identical archives across SDKs/toolchains.
-The plist inside `WorkmuxMenu.app/Contents/Info.plist` must contain the expected
-`WorkmuxRevision`, `WorkmuxArchitecture`, `LSUIElement: true` and minimum macOS
-version `13.0`.
+Record local tool versions and results separately. The extracted
+`WorkmuxMenu.app/Contents/Info.plist` must match `WorkmuxRevision`,
+`WorkmuxArchitecture`, `LSUIElement: true` and minimum macOS 13.0. A successful
+build on a newer OS isn't a macOS 13 desktop test.
 
-## 2. Isolate settings and prepare remote-only monitoring
+## 2. Connect from Finder
 
-Use a disposable macOS test account with no existing WorkmuxMenu settings and
-an **already configured, trusted SSH alias to Lima**. The app always uses that
-account's `~/Library/Application Support/WorkmuxMenu/sources.json`; it has no
-settings-path override. Do not overwrite real settings, change SSH configuration
-for this test, or assume a shell `HOME` override isolates a Finder launch. If
-these prerequisites are unavailable, leave the affected checks **PENDING**.
+- [ ] Launch the extracted app from Finder. With no sources, expect the icon,
+  **Add Local** and **Add SSH**, no Dock icon, no setup window, no watchers,
+  no host enumeration and no request for notification permission.
+- [ ] Test SSH-only first, without local Workmux or tmux. Use the
+  [SSH prerequisites](README.md#ssh-sources). Confirm the *installed* Workmux
+  in Lima is the reviewed revision, with tmux 3.8+ and `agent watch --json`.
+  An older installation or checkout launcher isn't installed-producer evidence.
 
-Follow the [SSH prerequisites](README.md#ssh-sources): establish host identity
-outside the app, provision known hosts and noninteractive authentication, and
-verify that the remote noninteractive PATH finds tmux. Never bypass host-key
-checking. Remote-only monitoring requires neither Workmux nor tmux on the Mac.
-The reviewed Workmux producer and tmux 3.8+ must already be installed in Lima.
-Confirm the installed producer's provenance and `agent watch --help` support;
-an older installation is not verification of this revision. Do not substitute a
-checkout launcher for installed-producer acceptance; leave that gate **PENDING**.
-
-In a Lima terminal, start a Bash shell and create the disposable fixture below.
-Replace only the absolute Workmux executable. Keep this shell open so its
-variables/functions remain available. Every mutation targets the fresh private
-socket, never a normal/default tmux server or a real agent pane.
+In a Bash shell in Lima, set `WORKMUX` to that executable. Keep the shell open.
+Every command below targets a private socket. The FIFO emits an actual terminal
+bell, not a fabricated tmux flag. Do not attach to this server.
 
 ```sh
 WORKMUX=/absolute/installed/path/to/workmux
 "$WORKMUX" agent watch --help >/dev/null || exit 1
-FIXTURE=$(mktemp -d /tmp/workmux-menu.XXXXXX)
+FIXTURE=$(mktemp -d /tmp/workmux-menu.XXXXXX) || exit 1
 SOCKET="$FIXTURE/tmux.sock"
 mkdir "$FIXTURE/home"
 mkfifo "$FIXTURE/events"
@@ -74,201 +59,112 @@ fx_env() {
 fx_tmux() { fx_env tmux -S "$SOCKET" "$@"; }
 fx_workmux() { fx_env "$WORKMUX" --socket "$SOCKET" "$@"; }
 trap 'fx_tmux kill-server 2>/dev/null || true' EXIT
-CONTROL_PANE=$(fx_tmux -f /dev/null new-session -d -x 140 -y 40 \
-  -s menu-acceptance -n control -c "$FIXTURE" -P -F '#{pane_id}' sleep 86400)
-SESSION=$(fx_tmux display-message -p -t "$CONTROL_PANE" '#{session_id}')
-CONTROL=$(fx_tmux display-message -p -t "$CONTROL_PANE" '#{window_id}')
-PANE=$(fx_tmux new-window -d -P -F '#{pane_id}' \
-  -t "$SESSION:" -n agent -c "$FIXTURE" \
-  sh -c 'exec 3<>"$1"; exec cat <&3' sh "$FIXTURE/events")
-PID=$(fx_tmux display-message -p -t "$PANE" '#{pane_pid}')
-fx_tmux set-option -g monitor-bell on
-fx_workmux enable --pane "$PANE"
-fx_workmux agent state working --pane "$PANE" --pid "$PID"
-```
-
-This enables sidebars only in the fixture. `PID` is the fixture pane's live
-`cat` process, not the Mac terminal's `$$`; reports expire when that process
-exits. Pane/window targets are stable tmux IDs. Keep the control window selected
-and do not attach a client: native alerts in a selected window may be cleared.
-Use a terminal-only watcher probe if desired; print counts, not snapshot payloads:
-
-```sh
-fx_workmux agent watch --json | python3 -u -c '
-import json, sys
-for line in sys.stdin:
-    print("agents:", len(json.loads(line)["agents"]), flush=True)
-'
-```
-
-The initial count is one, with an unchanged heartbeat about every ten seconds.
-Stop this probe with Ctrl-C before testing the app; it is separate from the
-app-owned watcher.
-
-On the Mac, launch the extracted app **from Finder**. Check setup guidance and no
-watcher before configuring a source. Choose **Open Settings…**, replace the empty
-sources array with the following, substitute the alias, remote executable and
-actual value of `SOCKET` from Lima, save, and choose **Reload**:
-
-```json
-{
-  "sources": [{
-    "id": "lima-acceptance",
-    "label": "Lima acceptance",
-    "kind": "ssh",
-    "host": "YOUR_TRUSTED_LIMA_ALIAS",
-    "executable": "/absolute/installed/path/to/workmux",
-    "socket": "/tmp/workmux-menu.REPLACE/tmux.sock"
-  }]
+start_fixture() {
+  CONTROL_PANE=$(fx_tmux -f /dev/null new-session -d -x 140 -y 40 \
+    -s menu-acceptance -n control -c "$FIXTURE" -P -F '#{pane_id}' sleep 86400)
+  SESSION=$(fx_tmux display-message -p -t "$CONTROL_PANE" '#{session_id}')
+  CONTROL=$(fx_tmux display-message -p -t "$CONTROL_PANE" '#{window_id}')
+  PANE=$(fx_tmux new-window -d -P -F '#{pane_id}' -t "$SESSION:" -n agent -c "$FIXTURE" \
+    sh -c 'exec 3<>"$1"; exec cat <&3' sh "$FIXTURE/events")
+  WINDOW=$(fx_tmux display-message -p -t "$PANE" '#{window_id}')
+  PID=$(fx_tmux display-message -p -t "$PANE" '#{pane_pid}')
+  fx_tmux set-option -g monitor-bell on
+  fx_workmux enable --pane "$PANE"
 }
+report() { fx_workmux agent state "$1" --pane "$PANE" --pid "$PID"; }
+ring() { printf '\a' > "$FIXTURE/events"; }
+clear_alert() { fx_tmux select-window -t "$WINDOW"; fx_tmux select-window -t "$CONTROL"; }
+start_fixture && report working
 ```
 
-- [ ] Finder launch creates a menu-bar item without a Dock icon or ordinary app
-  window.
-- [ ] The source becomes live, grouped under its tmux session, with one working
-  row and totals `⚠ 0  ♥ 1  ✓ 0`, without any attached tmux client.
-- [ ] In a process viewer, identify the app-owned SSH child and remote watcher;
-  record PID-only identities for later lifecycle checks, not command arguments
-  or stream contents. There is one watcher connection for this source, not a new
-  SSH connection per sample.
+- [ ] Choose **Add SSH**, enter the trusted alias, check the suggested label
+  and set the remote `SOCKET` under **Advanced**. Check auto-resolution and
+  separately verify the explicit executable override. Save once. No second
+  confirmation, JSON editing, credential dialogue or manual reload. A live
+  source shows the icon and `♥`, one working agent at the correct location,
+  and one long-running SSH watcher after lookup completes.
+- [ ] Quit and relaunch from Finder. Monitoring resumes silently without opening
+  the menu or taking focus. In a separate isolated test with tools available
+  locally, check **Add Local** defaults to `default`, then override with a
+  second private fixture's socket before saving. Verify local-only and mixed
+  operation. Only test default-server lookup on a disposable default server.
 
-## 3. Exercise reports, alerts and closed-menu updates
+## 3. Verify the closed item
 
-Run each command in the fixture shell and allow a few seconds per sample.
-Writing to the FIFO makes the fixture's `cat` emit an actual bell; it does not
-inject terminal input or forge alerts.
+Wait a few seconds **after each command** with the menu closed. In the table,
+only the suffix after the existing app icon is shown. Then repeat with the menu
+open and compare locations, counts and colors. Opening it must not select a
+tmux pane, change native alerts or send notifications.
 
-1. Close the menu, then report attention in the unselected agent window:
-
-   ```sh
-   fx_workmux agent state attention --pane "$PANE" --pid "$PID"
-   ```
-
-   Without an alert, the row disappears and counts are zero. Observe that before
-   ringing the bell:
-
-   ```sh
-   printf '\a' > "$FIXTURE/events"
-   ```
-
-   Check the **closed** menu-bar label becomes `⚠ 1  ♥ 0  ✓ 0`; open it and check
-   the attention row. Finished is not a claim that a task succeeded.
-2. Report finished; the still-pending bell keeps it visible:
-
-   ```sh
-   fx_workmux agent state finished --pane "$PANE" --pid "$PID"
-   ```
-
-   Check `⚠ 0  ♥ 0  ✓ 1`. Repeated reads/opening the menu must not clear the alert.
-3. Clear the native alert by selecting its window, then return to control:
-
-   ```sh
-   WINDOW=$(fx_tmux display-message -p -t "$PANE" '#{window_id}')
-   fx_tmux select-window -t "$WINDOW"
-   fx_tmux select-window -t "$CONTROL"
-   ```
-
-   Check the row disappears and live counts become zero, not Offline. The
-   finished report still exists, demonstrating report versus native-alert state.
-4. Report working, check it reappears without a new bell, then clear the report:
-
-   ```sh
-   fx_workmux agent state working --pane "$PANE" --pid "$PID"
-   ```
-
-   Observe the working row before clearing it:
-
-   ```sh
-   fx_workmux agent state idle --pane "$PANE"
-   ```
-
-   Check live **No visible agents** and zero totals, including with the menu
-   closed. Ordinary non-team idle reports clear activity; they do not create
-   idle team rows. This is a live sidebar mirror, not a durable inbox: a prompt
-   in a selected tmux window can go uncounted even with Terminal in background.
-
-## 4. Visual and accessibility checks
-
-- [ ] Check open and closed-menu updates, readable light/dark appearance, and
-  VoiceOver's count, state, location and unavailable-source descriptions.
-- [ ] Set a long literal Unicode title in the private fixture, report working,
-  and check truncation, wrapping and hover text rather than Markdown rendering:
-
-  ```sh
-  fx_tmux select-pane -t "$PANE" -T 'Review 調査 🧑🏽‍💻 [literal] *title* — a deliberately long acceptance label repeated repeated repeated'
-  fx_workmux agent state working --pane "$PANE" --pid "$PID"
-  ```
-
-- [ ] Check scrolling with enough fixture rows to exceed the popover; **Open
-  Settings…**, **Reload** and **Quit Workmux** stay reachable outside the list.
-  Additional detached dummy windows can run `sleep 86400` using the same
-  `new-window`, `enable` and `agent state working` pattern, each with its own
-  returned pane ID and live pane PID.
-- [ ] In Xcode, open `macos/Package.swift` and inspect the existing
-  `WorkmuxMenuUI/WorkmuxMenuPreviews.swift` previews: idle rows are dim without
-  an activity symbol/count; context `!` stays undimmed, amber at 50–<65%, red at
-  ≥65%, and absent below 50%/unknown. Inspect no-sources, empty, connecting,
-  offline, partially unavailable, long-label and many-row states.
-
-Record preview checks as **preview-only**, not live producer/SSH verification.
-Do not forge team registration/context metadata or launch model-backed teams
-for this fixture. Unavailable preview/VoiceOver/scrolling checks stay **PENDING**.
-
-## 5. Recovery, local/mixed sources and lifecycle
-
-- [ ] While working is visible, destroy **only the private fixture server** with
-  `fx_tmux kill-server`. The source becomes Offline with unknown counts (`? 1`),
-  not a successful zero-agent snapshot, and stale rows disappear.
-- [ ] Recreate the fixture at the same socket using section 2's commands from
-  `CONTROL_PANE=` onward (refresh every saved ID/PID), then report working.
-  Automatic retry restores it without Reload; backoff is capped at 15–30 seconds,
-  plus bounded cleanup/startup time.
-- [ ] For independent recovery, create a second private fixture in a second
-  Lima shell (fresh `FIXTURE`/`SOCKET`, distinct source ID/label). Keep reporting
-  on that source while restarting the first; its counts and rows stay live.
-- [ ] If Workmux/tmux are already available on the Mac, repeat the fixture there
-  for local-only, then local-plus-SSH settings. Use `kind: "local"`, an absolute
-  local `executable`, its separate local `socket`, and `tmuxDirectory` when tmux
-  is outside the GUI PATH. Omit `host`. Use the
-  [local source schema](README.md#local-sources). Otherwise mark these **PENDING**;
-  do not install tools solely to imply remote-only requires them.
-- [ ] Sleep the Mac for over 30 seconds with a working row, then wake. Expired
-  counts must become unknown until a fresh snapshot arrives; live data recovers
-  automatically. A fresh frame may arrive before you can open the menu, so an
-  observed recovery alone does not prove the transient stale-state check.
-- [ ] With a working source, make the temporary settings invalid and Reload.
-  Check a payload-free error and unchanged active connection/counts. Restore
-  valid settings; repeatedly Reload and check no overlapping watchers.
-- [ ] Remove a source and Reload: its rows disappear and its old local child and
-  remote watcher exit. Restore it and check a fresh connection. Quit during a
-  retry, then relaunch and Quit while live; app-owned children and corresponding
-  remote watchers must exit, with no later retry or orphan. Check the recorded
-  PIDs in the process viewer; do not kill unrelated processes.
-
-## Troubleshooting and cleanup
-
-| Symptom | Check |
+| Fixture command | Expected suffix and detail |
 | --- | --- |
-| App will not launch | Match architecture/revision; build the clean reviewed revision locally or leave launch PENDING. Do not bypass macOS protections. |
-| Source never becomes live | Run the strict noninteractive SSH terminal check in the [app guide](README.md#ssh-sources), using this fixture's socket. Check trusted alias, unlocked credentials, remote absolute executable, tmux PATH and unexpected shell stdout. Never disable host verification. |
-| Live source has no attention/finished row | Confirm the fixture session is enabled, its report exists and its unselected window has a native bell alert. A selected window's alert may already be clear. Working needs no alert. |
-| Offline instead of empty | Missing server, EOF, invalid data and no valid frame within 30 seconds are failures. Recreate the private server; allow independent retry or choose Reload. |
-| Terminal works but local Finder launch fails | Supply the absolute local executable and `tmuxDirectory`; GUI processes do not read shell profiles. |
-| Reload is rejected | Validate the whole file against the [settings schema](README.md#opt-in-to-monitoring); the old configuration intentionally remains active. |
+| `report waiting` | ▲, attention without a bell |
+| `ring` | ▲, same agent, no second triangle |
+| `clear_alert` | ▲, same unanswered question even after selection |
+| `report working` | ♥, no stale question |
+| `report completed` | Icon only, passive report hidden |
+| `ring` | ✓, **Finished**, no amber triangle |
+| `report interrupted` | ▲, attention |
+| `clear_alert` | Icon only, no active agents |
+| `report idle` then `ring` | ▲, window alert, **zero** active agents |
+| `clear_alert` | Icon only, healthy source |
 
-Quit the app first and verify its children exit. Stop any terminal watcher probe.
-For **each** fixture shell, run `fx_tmux kill-server` if still alive, then
-`rm -rf -- "$FIXTURE"` only after confirming it is the temporary directory this
-check created. Then disable the now-unneeded exit trap with `trap - EXIT`.
-Remove only the disposable account's temporary settings and
-extracted/build artifacts you created. Preserve real SSH, tmux, Pi settings and
-profiles; no plugin install or global installation is needed.
+- [ ] Independently exercise [all eight glyph combinations](../tests/fixtures/activity/README.md#controlled-closed-menu-run)
+  with the controlled producer. Verify clearing, deduplication, order, literal
+  labels, idle rows and undimmed `!` thresholds, stale publisher explanation,
+  a mismatch with corrective action, and `? N` without touching live sources.
+- [ ] Check VoiceOver for status, counts, locations, context and unknown
+  sources, light/dark appearance, truncation and hover text. Try a long title:
+  `fx_tmux select-pane -t "$PANE" -T 'Review 調査 🧑🏽‍💻 [literal] *title* — a deliberately long label'`.
+  Check scrolling with the controlled `many` frame; keep settings and quit
+  reachable. Record any preview-only observations separately.
+- [ ] A manual `waiting` report tests projection, **not** Pi. Separately hold
+  a real blocking extension question open in a disposable interactive Pi run
+  with no physical model. Compare the host facts, actual native flags, sidebar,
+  wire state, closed item and OSC 9 attempt in the selected and background
+  windows, after clearing and after answering. A desktop banner is a separate
+  observation, not an inference from a successful write. Record neither
+  notification text nor terminal contents.
+
+## 4. Check isolation, recovery and cleanup
+
+- [ ] Rename and reorder a source: the label/order changes, but watcher
+  identities and live activity persist. Invalid edits mark the field and leave
+  working settings intact. Change a connection; only that source is reaped and
+  restarted. Remove it during retry, then Undo. tmux itself is unaffected.
+- [ ] Add a valid unreachable alias. Expect an unavailable source and an
+  actionable reason, not empty activity, a credential prompt or an unsupported
+  claim about authentication. Verify **Retry Now**, automatic retry after
+  transient loss, and no rapid retry for incompatible protocol versions.
+- [ ] With `report working`, run `fx_tmux kill-server` **only in the private
+  fixture**. The affected source drops from live counts and adds `? 1`.
+  Run `start_fixture && report waiting` at the same socket. Expect a fresh
+  server identity and automatic recovery to ▲. A second healthy source stays
+  live throughout and still updates. Test real network loss and return too.
+- [ ] Sleep for over 30 seconds, then wake. Expired sources become unknown
+  until refreshed; healthy sources aren't needlessly restarted. If recovery
+  hides the transition, don't claim direct observation of expiry.
+- [ ] Quit during retry, an active watch and a lookup. Check the app and owned
+  children exit, no retries follow and no old watcher overlaps a replacement.
+  Record only PID-level evidence, never command lines, frame data or SSH logs.
+
+Quit the app. In each fixture shell, run `fx_tmux kill-server` if still live,
+then `trap - EXIT`. Confirm `FIXTURE` is the temporary directory created above
+before `rm -rf -- "$FIXTURE"`. Remove only disposable account settings and test
+artifacts you created. Preserve SSH, Pi, tmux and installed profiles.
 
 ## Acceptance record
 
-Record PASS / FAIL / PENDING per section, date, reviewed full commit, exact run
-URL/conclusion/artifact, runner architecture and toolchain, desktop macOS version
-and architecture, and local build results if used. Distinguish live SSH/local,
-preview-only and automated evidence. Record counts/outcomes and PID-only cleanup
-results, **not** settings, snapshot payloads, names, titles, paths, credentials or
-SSH logs. An automated pass does not clear an untested desktop or macOS 13 gate.
+Record PASS / FAIL / PENDING, date, revision, desktop OS/architecture and
+observations per check. Include section 1 build evidence separately. Do not
+carry results forward from another revision.
+
+| Gate | Result |
+| --- | --- |
+| Hosted build, tests, extracted release archive | PENDING |
+| Finder launch and saved setup | PENDING |
+| Real SSH to Lima, local-only and mixed sources | PENDING |
+| Closed redraw, real question, VoiceOver and appearance | PENDING |
+| Settings edits, removal and Undo | PENDING |
+| Sleep/wake, network loss, recovery and quit cleanup | PENDING |
+| macOS 13 runtime | PENDING |
