@@ -117,8 +117,9 @@ class CliHelpTests(unittest.TestCase):
         help_text = self.help_text("agent", "list")
         self.assert_mentions(help_text, "--json", "Required", "Read-only", "enabled sessions",
                              "No source pane, sidebar, or attached client", "never starts a server",
-                             "pending native tmux alert", "not a persistent inbox", "finished does not mean success",
-                             "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
+                             "waiting for input", "independently of native alerts", "Settlements classify pending alerts",
+                             "Stale active publishers", "Finished does not mean success",
+                             "UTF-8", "LF", "version 2", "server_id", "agents and alerts arrays", "4 MiB", "empty arrays", "Missing server",
                              "timeout", "nonzero", "stderr", "no snapshot")
         self.assertNotIn("--pane", help_text)
         self.assertIn("watch", self.help_text("agent"))
@@ -127,7 +128,7 @@ class CliHelpTests(unittest.TestCase):
         help_text = self.help_text("agent", "watch")
         self.assert_mentions(help_text, "--json", "Required", "Read-only", "enabled sessions",
                              "No source pane, sidebar, or attached client", "never starts a server",
-                             "UTF-8", "LF", "version 1", "4 MiB", "empty array", "Missing server",
+                             "UTF-8", "LF", "version 2", "server_id", "agents and alerts arrays", "4 MiB", "empty arrays", "Missing server",
                              "timeout", "nonzero", "stderr", "failed sample", "immediately",
                              "once a second", "only changes", "including empty", "heartbeat every 10 seconds",
                              "flushed immediately", "three seconds", "closed pipe ends quietly",

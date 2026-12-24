@@ -7,7 +7,6 @@ import re
 import time
 
 
-AGENT_VALUES = ("idle", "working", "waiting", "completed", "error", "interrupted")
 PRIORITY = {None: -1, "idle": 0, "alert": 1, "finished": 2, "working": 3, "attention": 4}
 
 
@@ -192,6 +191,7 @@ def read_activity(output: str) -> ActivityProjection:
             continue
         agents.append(AgentActivity(session, window, index, name, pane, report, role,
                       title=agent_title(pane_index, title, border),
-                      pane_index=int(pane_index) if pane_index.isdecimal() else None,
+                      pane_index=int(pane_index) if (len(pane_index) <= 19 and pane_index.isascii()
+                                                     and pane_index.isdecimal()) else None,
                       team_context=percent))
     return project_activity(agents, list(alerts.values()))

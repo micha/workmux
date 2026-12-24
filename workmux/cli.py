@@ -360,20 +360,20 @@ def parser() -> argparse.ArgumentParser:
     agent = commands.add_parser("agent", help="Report, list, or watch agent activity")
     agents = agent.add_subparsers(dest="action", required=True)
     activity_description = (
-        "Read-only snapshot of agent rows in enabled sessions on the selected tmux server. "
+        "Read-only activity facts and projected rows in enabled sessions on the selected tmux server. "
         "No source pane, sidebar, or attached client is required; never starts a server. "
-        "Working is visible independently; attention and finished require a pending native tmux alert. "
-        "Clearing an alert hides a passive row or returns a verified team member to idle. "
-        "This is a live sidebar mirror, not a persistent inbox; finished does not mean success."
+        "Working and waiting for input are visible independently of native alerts. "
+        "Settlements classify pending alerts; clearing hides a passive row or restores team idle. "
+        "Stale active publishers remain diagnostics, not live work. Finished does not mean success."
     )
     for action, summary, framing in (
-        ("list", "Print one read-only JSON snapshot of visible agents", "Writes one compact"),
-        ("watch", "Stream read-only JSON snapshots of visible agents", "Writes each compact"),
+        ("list", "Print one read-only JSON activity snapshot", "Writes one compact"),
+        ("watch", "Stream read-only JSON activity snapshots", "Writes each compact"),
     ):
         stream = agents.add_parser(
             action, help=summary, description=activity_description,
-            epilog=f"{framing} UTF-8 JSON object followed by LF (version 1, agents array), at most 4 MiB "
-                   "before LF. A reachable server with no visible agents returns an empty array. "
+            epilog=f"{framing} UTF-8 JSON object followed by LF (version 2, server_id, agents and alerts arrays), "
+                   "at most 4 MiB before LF. A reachable empty server returns empty arrays. "
                    "Missing server, timeout, or failed query exits nonzero with a diagnostic on stderr and no "
                    "snapshot for the failed sample. " + (
                        "Samples immediately and about once a second, emitting only changes (including empty) "
