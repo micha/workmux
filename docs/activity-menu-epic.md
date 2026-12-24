@@ -204,6 +204,17 @@ them before M5.
   lives: stale work must disappear even as watcher heartbeats continue. Measure
   subprocess and redraw costs. No periodic publication for idle agents.
 
+**M2 cost check.** On Linux with tmux 3.8 at `1b7436e`, a disposable
+120×40 xterm-256color PTY client, no sidebar, an idle content command and
+`status-interval 0`, ten successive `waiting` publications took a median 53 ms
+each from the checkout CLI. Each launches one Workmux process and two tmux
+clients (read, conditional mutation). The attached test client received 308
+bytes per update, the same as a single ordinary pane-option write; a read-only
+control sent zero. This measures terminal traffic, not perceived flicker or a
+desktop redraw. Renewals do not change the public frame or require a window
+indicator update, but **do** cause tmux option redraw traffic. Idle publishers
+don't renew.
+
 ### M3 — Bound Pi reporting and separate notification decisions
 
 **Pi · Requires M0; finish against M2.** Use Node 24+ lifecycle fixtures and a

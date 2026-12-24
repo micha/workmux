@@ -810,7 +810,8 @@ without `--pid` doesn't need that access.
 Pi renews active reports about every 15 seconds. After 45 seconds without a
 successful update Workmux stops counting that activity, even if Pi is still
 running. Verified team membership is independent. A later successful update
-restores the current state. Idle and settled reports need no periodic renewal.
+restores the current state. Renewal writes can cause a tmux redraw even when
+the visible state hasn't changed. Idle and settled reports need no renewal.
 A short prompt can open and close between samples and still ring the bell
 and trigger a desktop notification attempt.
 
@@ -1124,6 +1125,8 @@ reordering UI.
 To show activity beside window names, uncomment both window formats in the config
 example and adapt them to your styling. The guard leaves other sessions with the
 usual index, name, and flags; `enable` does not install these formats.
+Linked views of a window share one status option. Workmux picks the strongest
+state across the enabled links; the sidebar and menu still show each location.
 The `@workmux-agent-indicator` window option contains a plain activity symbol,
 without colors or Git status, and is empty when idle. It uses distinct glyphs
 (`⚠` for attention, `✓` for finished, `◆` for other alerts) so the states remain
