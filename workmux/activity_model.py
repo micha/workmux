@@ -72,6 +72,7 @@ def project_activity(agents: list[AgentActivity], alerts: list[WindowAlert]) -> 
     """Project facts once, retaining hidden reports and masked native alerts."""
     pending = {(alert.session, alert.id) for alert in alerts}
     projected = []
+    winners = {}
     for agent in agents:
         report = agent.report
         state = None
@@ -84,22 +85,23 @@ def project_activity(agents: list[AgentActivity], alerts: list[WindowAlert]) -> 
                 state = "finished" if report.settlement == "completed" else "attention"
         if state is None and agent.role is not None:
             state = "idle"
-        projected.append(replace(agent, state=state))
-
-    winners = {}
-    for agent in projected:
+        row = replace(agent, state=state)
+        projected.append(row)
+        # Keep tmux pane order for ties, independent of team display order.
         key = (agent.session, agent.id)
-        if key not in winners or PRIORITY[agent.state] > PRIORITY[winners[key].state]:
-            winners[key] = agent
+        winner = winners.get(key)
+        if PRIORITY[state] > PRIORITY[winner.state if winner else "idle"]:
+            winners[key] = row
+
     roles = {"lead": 0, "teammate1": 1, "teammate2": 2}
     projected.sort(key=lambda agent: (agent.session, agent.index,
                    (0, roles[agent.role]) if agent.role is not None else (1, -PRIORITY[agent.state])))
     children: dict[tuple[str, str], list[AgentActivity]] = {}
     for agent in projected:
         children.setdefault((agent.session, agent.id), []).append(agent)
-    visible_alerts = [replace(alert, visible=not any(PRIORITY[agent.state] > 0
-                      for agent in children.get((alert.session, alert.id), ()))) for alert in alerts]
-    alert_by_location = {(alert.session, alert.id): alert for alert in visible_alerts}
+    projected_alerts = [replace(alert, visible=(alert.session, alert.id) not in winners)
+                        for alert in alerts]
+    alert_by_location = {(alert.session, alert.id): alert for alert in projected_alerts}
     locations = dict.fromkeys([*children, *alert_by_location])
     windows = []
     for key in locations:
@@ -110,16 +112,18 @@ def project_activity(agents: list[AgentActivity], alerts: list[WindowAlert]) -> 
             continue
         location = members[0] if members else alert
         winner = winners.get(key)
-        active = winner is not None and PRIORITY[winner.state] > 0
         roots = tuple(dict.fromkeys(root for agent in members for root in agent.roots))
-        windows.append(Window(*key, location.index, location.name,
-                       winner.state if active else "alert" if alert else "idle",
-                       winner.pane if active else None,
-                       roots if any(root is not None for root in roots) else (),
-                       winner.title if active else None,
-                       winner.pane_index if active else None, visible))
+        windows.append(Window(
+            *key, location.index, location.name,
+            winner.state if winner else "alert" if alert else "idle",
+            pane=winner.pane if winner else None,
+            roots=roots if any(root is not None for root in roots) else (),
+            title=winner.title if winner else None,
+            pane_index=winner.pane_index if winner else None,
+            agents=visible,
+        ))
     windows.sort(key=lambda window: (window.session, window.index))
-    return ActivityProjection(projected, visible_alerts, windows)
+    return ActivityProjection(projected, projected_alerts, windows)
 
 
 def team_context(value: str, launch: str, pid: int) -> float | None:
@@ -150,12 +154,12 @@ def agent_title(pane_index: str, title: str, border: str) -> str | None:
 
 def read_activity(output: str) -> ActivityProjection:
     """Parse one batched pane read, reusing portable team verification."""
-    from .core import WorkmuxError
     from .activity_publish import read_report
-    from .teams import _ID, _Slot, _decode_team
+    from .teams import TeamMembership
 
     agents, alerts = [], {}
-    processes, assignments, registrations = {}, {}, {}
+    processes = {}
+    teams = TeamMembership()
     now = time.monotonic()
     seen = set()
     for line in output.split("\n"):
@@ -177,19 +181,11 @@ def read_activity(output: str) -> ActivityProjection:
         facts = read_report(raw, leader, now=now, processes=processes)
         report = PaneReport(**facts) if facts is not None else None
         role, percent = None, None
-        if valid == "1" and re.fullmatch(_ID, expected):
-            if metadata not in assignments:
-                try:
-                    assignments[metadata] = _decode_team(metadata)[0]
-                except (WorkmuxError, RecursionError):
-                    assignments[metadata] = []
-            if pane in assignments[metadata]:
-                identity = (leader, expected, registration)
-                if identity not in registrations:
-                    registrations[identity] = _Slot(*identity).pid()
-                if registrations[identity] is not None:
-                    role = ("lead", "teammate1", "teammate2")[assignments[metadata].index(pane)]
-                    percent = team_context(context, expected, registrations[identity])
+        member = teams.member(pane, metadata, leader, expected, registration, valid)
+        if member is not None:
+            position, pid = member
+            role = ("lead", "teammate1", "teammate2")[position]
+            percent = team_context(context, expected, pid)
         if report is None and role is None:
             continue
         if report is not None and report.phase == "idle" and report.settlement is None and role is None:

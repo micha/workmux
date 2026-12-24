@@ -914,13 +914,40 @@ class _Slot:
 
 # Shared by team discovery and the server-wide sidebar snapshot. Keep the
 # ownership guard identical without resolving sidebar panes one at a time.
-_LIVE_SLOT_FORMAT = "\t".join((*map(_var, ("pane_pid", EXPECTED, REGISTRATION)),
+LIVE_SLOT_FORMAT = "\t".join((*map(_var, ("pane_pid", EXPECTED, REGISTRATION)),
                               _all(_var(_OPTION), _SLOT, _eq("pane_dead", "0"),
                                    "#{!:#{@workmux-sidebar}}")))
 
 
+class TeamMembership:
+    """Verify team facts from LIVE_SLOT_FORMAT once per activity sample."""
+
+    def __init__(self):
+        self.assignments: dict[str, list[str]] = {}
+        self.registrations: dict[_Slot, int | None] = {}
+
+    def member(self, pane: str, metadata: str, leader: str, expected: str,
+               registration: str, valid: str) -> tuple[int, int] | None:
+        """Return the assigned role index and live Pi PID, never a guessed role."""
+        if valid != "1" or not re.fullmatch(_ID, expected):
+            return None
+        if metadata not in self.assignments:
+            try:
+                self.assignments[metadata] = _decode_team(metadata)[0]
+            except (WorkmuxError, RecursionError):
+                self.assignments[metadata] = []
+        panes = self.assignments[metadata]
+        if pane not in panes:
+            return None
+        slot = _Slot(leader, expected, registration)
+        if slot not in self.registrations:
+            self.registrations[slot] = slot.pid()
+        pid = self.registrations[slot]
+        return (panes.index(pane), pid) if pid is not None else None
+
+
 def _live_slots(tmux: Tmux, window: str, *, timeout: float | None = None) -> dict[str, _Slot]:
-    fmt = _var("pane_id") + "\t" + _LIVE_SLOT_FORMAT
+    fmt = _var("pane_id") + "\t" + LIVE_SLOT_FORMAT
     slots = {}
     for line in tmux.run("list-panes", "-t", window, "-F", fmt, timeout=timeout).splitlines():
         fields = line.split("\t")

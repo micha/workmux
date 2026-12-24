@@ -58,10 +58,10 @@ _CHECKOUT_WINDOW_FORMAT = "#{session_id}\t#{window_id}\t#{@workmux-checkout}"
 def _activity_format(*, extended: bool = False) -> str:
     # Import lazily: teams uses Tmux, while both readers share its portable
     # launch-registration guard and process-identity checks.
-    from .teams import _LIVE_SLOT_FORMAT
+    from .teams import LIVE_SLOT_FORMAT
 
     prefix = "#{@workmux}\t#{@workmux-agent-indicator}\t" if extended else ""
-    result = (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + _LIVE_SLOT_FORMAT
+    result = (prefix + "#{s/[\t\r\n]/ /:@workmux-team}\t" + LIVE_SLOT_FORMAT
               + "\t#{s/[\t\r\n]/ /:@workmux_team_context}\t" + _ACTIVITY_FORMAT)
     # Options are untrusted strings, including ownership/registration markers.
     # Never let a delimiter in any option create another field or record.
