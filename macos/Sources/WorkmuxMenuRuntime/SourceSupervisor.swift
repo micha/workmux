@@ -1,12 +1,11 @@
 import Foundation
 import WorkmuxActivity
-import WorkmuxMenuPresentation
 
 /// A transport owns cleanup; supervision only replaces it after cleanup returns.
 /// Local and fixed SSH commands share this same bounded watcher boundary.
 struct SourceWatchHandle: Sendable {
-    let waitForTermination: @Sendable () async -> Void
-    let cancelAndReap: @Sendable () async -> Void
+    let waitForTermination: @Sendable () async -> LocalWatchTermination
+    let cancelAndReap: @Sendable () async -> LocalWatchTermination
 }
 
 struct SourceSupervisionRuntime: Sendable {
@@ -25,8 +24,8 @@ struct SourceSupervisionRuntime: Sendable {
             startWatch: { command, receive in
                 let watch = LocalActivityWatch.start(command: command, onSnapshot: receive)
                 return SourceWatchHandle(
-                    waitForTermination: { _ = await watch.waitForTermination() },
-                    cancelAndReap: { _ = await watch.cancelAndReap() }
+                    waitForTermination: { await watch.waitForTermination() },
+                    cancelAndReap: { await watch.cancelAndReap() }
                 )
             }
         )
@@ -41,13 +40,23 @@ final class SourceSupervisor {
 
     private let source: LocalSource
     private let runtime: SourceSupervisionRuntime
-    private let onState: @MainActor (MenuSourceState) -> Void
+    private let onState: @MainActor (SourceState) -> Void
     private var active = true
     private var connection: Connection?
     private var deadlineTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
+    private var recoveryID: UUID?
     private var stopTask: Task<Void, Never>?
     private var consecutiveFailures = 0
+
+    struct FailureObservation: Equatable, Sendable {
+        let connectionID: SourceConnectionID
+        let lastReceipt: Duration
+        let termination: LocalWatchTermination?
+        let failure: SourceFailure
+    }
+
+    private(set) var lastFailure: FailureObservation?
 
     private struct Connection {
         let id: SourceConnectionID
@@ -57,7 +66,7 @@ final class SourceSupervisor {
     }
 
     init(source: LocalSource, runtime: SourceSupervisionRuntime,
-         onState: @escaping @MainActor (MenuSourceState) -> Void) {
+         onState: @escaping @MainActor (SourceState) -> Void) {
         self.source = source
         self.runtime = runtime
         self.onState = onState
@@ -77,8 +86,8 @@ final class SourceSupervisor {
         onState(.connecting)
         armDeadline(for: id, at: startedAt + Self.freshnessLimit)
         Task { @MainActor [weak self, watch] in
-            await watch.waitForTermination()
-            self?.failed(id)
+            let termination = await watch.waitForTermination()
+            self?.failed(id, failure: Self.failure(for: termination.reason), termination: termination)
         }
     }
 
@@ -87,6 +96,30 @@ final class SourceSupervisor {
     func recheckFreshness() {
         guard active, let id = connection?.id else { return }
         checkFreshness(id)
+    }
+
+    /// User retry is independent of backoff and intervention. Invalidate before
+    /// suspension, then join any in-progress cleanup before starting one child.
+    func retryNow() {
+        guard active else { return }
+        let old = connection
+        old?.delivery.deactivate()
+        connection = nil
+        deadlineTask?.cancel()
+        let previous = recoveryTask
+        previous?.cancel()
+        let operationID = UUID()
+        recoveryID = operationID
+        onState(.connecting)
+        recoveryTask = Task { @MainActor [weak self] in
+            await previous?.value
+            if let old { _ = await old.watch.cancelAndReap() }
+            guard let self, self.active, self.recoveryID == operationID,
+                  !Task.isCancelled else { return }
+            self.recoveryTask = nil
+            self.recoveryID = nil
+            self.start()
+        }
     }
 
     /// Synchronous invalidation precedes every suspension during replacement.
@@ -106,7 +139,7 @@ final class SourceSupervisor {
             // Recovery may already be reaping a failed child. Cancellation never
             // abandons that await, and a replacement cannot start after deactivate.
             await recovery?.value
-            if let watch { await watch.cancelAndReap() }
+            if let watch { _ = await watch.cancelAndReap() }
         }
         stopTask = operation
         await operation.value
@@ -117,7 +150,7 @@ final class SourceSupervisor {
                          missedDeadline: Bool, from id: SourceConnectionID) {
         guard active, var current = connection, current.id == id else { return }
         guard receivedAt >= current.lastReceipt else { return }
-        guard !missedDeadline else { failed(id); return }
+        guard !missedDeadline else { failed(id, failure: Self.timeout); return }
         guard runtime.now() - receivedAt < Self.freshnessLimit else {
             // A newer callback may have refreshed the slot after this value was
             // taken. Decide expiry atomically with the producer, not this value.
@@ -152,33 +185,63 @@ final class SourceSupervisor {
         if let deadline = latest.delivery.nextDeadlineIfFresh() {
             armDeadline(for: id, at: deadline)
         } else {
-            failed(id)
+            failed(id, failure: Self.timeout)
         }
     }
 
-    private func failed(_ id: SourceConnectionID) {
+    private static let timeout = SourceFailure(reason: .timedOut, recovery: .retry)
+
+    private static func failure(for reason: LocalWatchTermination.Reason) -> SourceFailure {
+        switch reason {
+        case .launchFailed: return SourceFailure(reason: .launchFailed, recovery: .edit)
+        case .decodeFailed(.unsupportedVersion):
+            return SourceFailure(reason: .unsupportedVersion, recovery: .update)
+        case .decodeFailed: return SourceFailure(reason: .decodingFailed, recovery: .retry)
+        case .endOfFile: return SourceFailure(reason: .endOfFile, recovery: .retry)
+        case .exited(let status): return SourceFailure(reason: .exited(status: status), recovery: .retry)
+        case .signalled(let signal): return SourceFailure(reason: .signalled(signal: signal), recovery: .retry)
+        case .readFailed(let stream, let code):
+            return SourceFailure(reason: .readFailed(stream: stream, code: code), recovery: .retry)
+        case .cancelled: return SourceFailure(reason: .cancelled, recovery: .retry)
+        }
+    }
+
+    private func failed(_ id: SourceConnectionID, failure: SourceFailure,
+                        termination: LocalWatchTermination? = nil) {
         guard active, let old = connection, old.id == id else { return }
         // Receipt can precede termination even when its UI delivery is queued.
         if old.delivery.deactivate() { consecutiveFailures = 0 }
+        lastFailure = FailureObservation(connectionID: id,
+                                        lastReceipt: old.delivery.lastReceiptTime,
+                                        termination: termination, failure: failure)
         connection = nil
         deadlineTask?.cancel()
-        onState(.offline) // Remove stale rows/counts before waiting for cleanup.
         consecutiveFailures = min(consecutiveFailures + 1, 7)
         let ceiling = min(30.0, pow(2.0, Double(consecutiveFailures - 1)))
         let sample = runtime.jitter()
         let jitter = sample.isFinite ? min(1, max(0, sample)) : 1
         let retryAt = runtime.now() + .seconds(ceiling * (0.5 + 0.5 * jitter))
+        let needsIntervention = failure.reason == .unsupportedVersion
+        // Remove rows/counts before waiting for child cleanup. A version mismatch
+        // is persistent until the user updates or explicitly requests a retry.
+        onState(needsIntervention ? .intervention(failure) : .retrying(failure, retryAt: retryAt))
         let runtime = self.runtime
+        let operationID = UUID()
+        recoveryID = operationID
         recoveryTask = Task { @MainActor [weak self, watch = old.watch] in
-            await watch.cancelAndReap()
-            do {
-                try Task.checkCancellation()
-                try await runtime.sleepUntil(retryAt)
-                try Task.checkCancellation()
-            } catch { return }
-            guard let self, self.active else { return }
+            _ = await watch.cancelAndReap()
+            guard let self, self.active, self.recoveryID == operationID,
+                  !Task.isCancelled else { return }
+            if !needsIntervention {
+                do {
+                    try await runtime.sleepUntil(retryAt)
+                    try Task.checkCancellation()
+                } catch { return }
+            }
+            guard self.active, self.recoveryID == operationID else { return }
             self.recoveryTask = nil
-            self.start()
+            self.recoveryID = nil
+            if !needsIntervention { self.start() }
         }
     }
 }
@@ -191,6 +254,7 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
     private let receive: @MainActor @Sendable (ActivitySnapshot, Duration, Bool) -> Void
     private let freshnessLimit: Duration
     private var lastReceipt: Duration
+    private var lastValidReceipt: Duration
     private var missedDeadline = false
     private var hasValidReceipt = false
     private var latest: (ActivitySnapshot, Duration, Bool)?
@@ -202,6 +266,7 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
          receive: @escaping @MainActor @Sendable (ActivitySnapshot, Duration, Bool) -> Void) {
         self.now = now
         self.lastReceipt = startedAt
+        self.lastValidReceipt = startedAt
         self.freshnessLimit = freshnessLimit
         self.receive = receive
     }
@@ -213,13 +278,22 @@ final class LatestSnapshotDelivery: @unchecked Sendable {
         // Remember deadline violations even when later frames replace this one.
         // Conversely, frequent coalesced heartbeats keep a busy UI's stream fresh.
         missedDeadline = missedDeadline || receivedAt - lastReceipt >= freshnessLimit
-        if !missedDeadline { hasValidReceipt = true }
+        if !missedDeadline {
+            hasValidReceipt = true
+            lastValidReceipt = receivedAt
+        }
         lastReceipt = receivedAt
         latest = (snapshot, receivedAt, missedDeadline)
         let shouldSchedule = !scheduled
         scheduled = true
         lock.unlock()
         if shouldSchedule { Task { @MainActor [self] in drainScheduled() } }
+    }
+
+    var lastReceiptTime: Duration {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastValidReceipt
     }
 
     @discardableResult

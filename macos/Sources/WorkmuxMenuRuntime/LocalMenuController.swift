@@ -12,7 +12,7 @@ public final class LocalMenuController {
     private let onChange: @MainActor (MenuPresentation) -> Void
     private let runtime: SourceSupervisionRuntime
     private var sources: [LocalSource] = []
-    private var states: [String: MenuSourceState] = [:]
+    private var states: [String: SourceState] = [:]
     private var connections: [String: Connection] = [:]
     private var lifecycleTask: Task<Void, Never>?
     private var shutdownTask: Task<Void, Never>?
@@ -59,6 +59,20 @@ public final class LocalMenuController {
         await operation.value
     }
 
+    /// A source-scoped user retry joins configuration changes and cleanup. Other
+    /// sources keep their watcher identity and current data.
+    public func retry(sourceID: String) async {
+        guard !shuttingDown else { return }
+        let previous = lifecycleTask
+        let operation = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.shuttingDown else { return }
+            self.connections[sourceID]?.supervisor.retryNow()
+        }
+        lifecycleTask = operation
+        await operation.value
+    }
+
     /// Creates an empty settings file only on this explicit user action. The
     /// opener is injected so this Foundation layer never depends on AppKit.
     public func openSettings(using open: (URL) -> Bool) {
@@ -84,7 +98,8 @@ public final class LocalMenuController {
         }
         shuttingDown = true
         invalidateConnections()
-        for source in sources { states[source.id] = .offline }
+        sources = []
+        states = [:]
         publish()
         let previous = lifecycleTask
         let operation = Task { @MainActor [self] in
@@ -143,7 +158,7 @@ public final class LocalMenuController {
 
     private func publish() {
         presentation = MenuPresentation(sources: sources.map {
-            MenuSource(id: $0.id, label: $0.label, state: states[$0.id] ?? .offline)
+            MenuSource(id: $0.id, label: $0.label, state: states[$0.id] ?? .connecting)
         }, notice: notice)
         onChange(presentation)
     }
