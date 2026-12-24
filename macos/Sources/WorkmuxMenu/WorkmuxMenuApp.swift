@@ -37,15 +37,17 @@ private final class WorkmuxMenuDelegate: NSObject, NSApplicationDelegate {
     private lazy var controller = LocalMenuController { [weak model = self.model] presentation in
         model?.presentation = presentation
     }
+    private lazy var settingsWindow = SourceSettingsWindow(controller: controller)
 
     var actions: MenuActions {
         MenuActions(
-            openSettings: { [weak self] in
-                self?.controller.openSettings { NSWorkspace.shared.open($0) }
-            },
-            reload: { [weak self] in
+            addLocal: { [weak self] in self?.settingsWindow.add(kind: .local) },
+            addSSH: { [weak self] in self?.settingsWindow.add(kind: .ssh) },
+            settings: { [weak self] in self?.settingsWindow.show() },
+            edit: { [weak self] sourceID in self?.settingsWindow.edit(sourceID: sourceID) },
+            retry: { [weak self] sourceID in
                 guard let self else { return }
-                Task { await self.controller.reload() }
+                Task { await self.controller.retry(sourceID: sourceID) }
             },
             quit: { NSApplication.shared.terminate(nil) }
         )
@@ -67,7 +69,11 @@ private final class WorkmuxMenuDelegate: NSObject, NSApplicationDelegate {
         wakeObserver?.invalidate()
         wakeObserver = nil
         Task {
+            async let settingsCleanup: Void = settingsWindow.shutdown()
+            // Invalidate monitoring immediately, rather than waiting for an
+            // editor save to finish and briefly launch a replacement on quit.
             await controller.shutdown()
+            await settingsCleanup
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

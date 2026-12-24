@@ -8,6 +8,7 @@ public enum ActivityWatchCommandError: Error, Equatable, Sendable {
     case invalidEnvironment
     case invalidSSHHost
     case invalidRemoteExecutable
+    case invalidTmuxDirectory
 }
 
 /// A fixed activity operation, executed as one local child without a local shell.
@@ -54,18 +55,19 @@ public struct ActivityWatchCommand: Equatable, Sendable {
         sshHost: String,
         remoteExecutable: String,
         selector: Selector,
-        environment: [String: String]
+        environment: [String: String],
+        tmuxDirectory: String? = nil,
+        remotePath: String? = nil
     ) throws {
-        // A config alias only: no options, user@host, port, URI, wildcard,
-        // whitespace, shell syntax or ambiguous non-ASCII spelling.
-        let bytes = Array(sshHost.utf8)
-        func alphanumeric(_ value: UInt8) -> Bool {
-            (65...90).contains(value) || (97...122).contains(value)
-                || (48...57).contains(value)
+        try Self.validateSSHHost(sshHost)
+        if let tmuxDirectory {
+            guard tmuxDirectory.hasPrefix("/"), !Self.hasControls(tmuxDirectory),
+                  !tmuxDirectory.contains(":") else {
+                throw ActivityWatchCommandError.invalidTmuxDirectory
+            }
         }
-        guard let first = bytes.first, alphanumeric(first),
-              bytes.allSatisfy({ alphanumeric($0) || [45, 46, 95].contains($0) }) else {
-            throw ActivityWatchCommandError.invalidSSHHost
+        if let remotePath, Self.hasControls(remotePath) {
+            throw ActivityWatchCommandError.invalidEnvironment
         }
         guard remoteExecutable.hasPrefix("/"), !Self.hasControls(remoteExecutable) else {
             throw ActivityWatchCommandError.invalidRemoteExecutable
@@ -78,11 +80,41 @@ public struct ActivityWatchCommand: Equatable, Sendable {
         }
         let argument = try Self.selectorArgument(selector)
         try Self.validateEnvironment(environment)
-        let remoteCommand = [remoteExecutable, argument, "agent", "watch", "--json"]
+        let operation = [remoteExecutable, argument, "agent", "watch", "--json"]
             .map(Self.shellQuote).joined(separator: " ")
+        // Auto resolution captures login PATH as data; quote the complete
+        // value once. An explicit directory without a probe prefixes the native
+        // remote environment, preserving env-based explicit launchers too.
+        let remoteCommand: String
+        if let tmuxDirectory, let remotePath {
+            remoteCommand = "PATH=" + Self.shellQuote(tmuxDirectory + ":" + remotePath) + " " + operation
+        } else if let tmuxDirectory {
+            remoteCommand = "PATH=" + Self.shellQuote(tmuxDirectory) + ":\"$PATH\" " + operation
+        } else {
+            remoteCommand = operation
+        }
         self.init(
             executableURL: URL(fileURLWithPath: "/usr/bin/ssh"),
-            arguments: [
+            arguments: Self.sshArguments(host: sshHost, remoteCommand:
+                tmuxDirectory == nil ? remoteCommand : "/bin/sh -c " + Self.shellQuote(remoteCommand)),
+            environment: environment
+        )
+    }
+
+    static func validateSSHHost(_ host: String) throws {
+        // Config alias only, never an option, URI, user@host or shell syntax.
+        let bytes = Array(host.utf8)
+        func alphanumeric(_ value: UInt8) -> Bool {
+            (65...90).contains(value) || (97...122).contains(value) || (48...57).contains(value)
+        }
+        guard let first = bytes.first, alphanumeric(first),
+              bytes.allSatisfy({ alphanumeric($0) || [45, 46, 95].contains($0) }) else {
+            throw ActivityWatchCommandError.invalidSSHHost
+        }
+    }
+
+    static func sshArguments(host: String, remoteCommand: String) -> [String] {
+        [
                 "-T", "-n",
                 "-o", "BatchMode=yes",
                 "-o", "StrictHostKeyChecking=yes",
@@ -104,10 +136,8 @@ public struct ActivityWatchCommand: Equatable, Sendable {
                 "-o", "ConnectionAttempts=1",
                 "-o", "ServerAliveInterval=10",
                 "-o", "ServerAliveCountMax=2",
-                "--", sshHost, remoteCommand
-            ],
-            environment: environment
-        )
+                "--", host, remoteCommand
+        ]
     }
 
     // Internal transport-test seam. Production callers can construct only one
@@ -134,7 +164,7 @@ public struct ActivityWatchCommand: Equatable, Sendable {
         }
     }
 
-    private static func validateEnvironment(_ environment: [String: String]) throws {
+    static func validateEnvironment(_ environment: [String: String]) throws {
         guard environment.allSatisfy({ key, value in
             !key.isEmpty && !key.contains("=") && !key.utf8.contains(0)
                 && !value.utf8.contains(0)
@@ -147,7 +177,7 @@ public struct ActivityWatchCommand: Equatable, Sendable {
         value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
 
-    private static func shellQuote(_ value: String) -> String {
+    static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

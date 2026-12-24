@@ -98,22 +98,6 @@ public final class LocalMenuController {
         await operation.value
     }
 
-    /// Creates an empty settings file only on this explicit user action. The
-    /// opener is injected so this Foundation layer never depends on AppKit.
-    public func openSettings(using open: (URL) -> Bool) {
-        guard !shuttingDown else { return }
-        do {
-            try store.createIfMissing()
-            if !open(store.url) {
-                notice = "Unable to open settings. Open sources.json in a text editor, then Reload."
-            }
-        } catch {
-            notice = (error as? LocalSettingsError)?.userMessage
-                ?? "Unable to open settings. Existing monitoring is unchanged."
-        }
-        publish()
-    }
-
     /// Invalidates callbacks immediately, then waits for any in-progress reload
     /// and every child to finish cleanup. Repeated shutdown calls join one task.
     public func shutdown() async {
@@ -154,7 +138,7 @@ public final class LocalMenuController {
         let newSources = Dictionary(uniqueKeysWithValues: configuration.sources.map { ($0.id, $0) })
         let changed = Set(oldSources.keys.filter { id in
             guard let new = newSources[id], let old = oldSources[id] else { return true }
-            return old.kind != new.kind || old.command != new.command
+            return !old.hasSameConnection(as: new)
         })
         var retired: [Connection] = []
         for id in changed {
