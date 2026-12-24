@@ -173,6 +173,25 @@ public final class SourceSettingsEditor {
         }
     }
 
+    /// Move the current stable source, not a rendered index. Reordering never
+    /// replaces the unsaved form or consumes the most recent removal's Undo.
+    @discardableResult
+    public func move(sourceID: String, offset: Int) async -> Bool {
+        guard !shuttingDown, offset == -1 || offset == 1 else { return false }
+        return await run { [self] in
+            var candidate = sources
+            guard let index = candidate.firstIndex(where: { $0.id == sourceID }) else { return false }
+            let destination = index + offset
+            guard candidate.indices.contains(destination) else { return false }
+            candidate.swapAt(index, destination)
+            guard !Task.isCancelled, await saveSettings(candidate) else {
+                if !Task.isCancelled { notice = "The source order could not be saved. Existing monitoring was kept." }
+                return false
+            }
+            return true
+        }
+    }
+
     @discardableResult
     public func undoRemoval() async -> Bool {
         guard !shuttingDown, let removed else { return false }
