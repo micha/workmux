@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -260,15 +261,33 @@ class PiPluginTests(unittest.TestCase):
         resources = files("workmux").joinpath("resources")
         self.assertEqual({resource.name for resource in resources.iterdir() if resource.is_file()}, {"pi-notify.ts"})
 
-    def test_bundled_typescript_extension(self):
+    def node_for_extension(self):
         node = shutil.which("node")
         if not node:
             self.skipTest("Node 24+ is needed to test the TypeScript extension without dependencies")
         version = subprocess.run([node, "--version"], capture_output=True, text=True, check=True)
         if int(version.stdout.strip().lstrip("v").split(".")[0]) < 24:
             self.skipTest("Node 24+ is needed for native TypeScript loading")
+        return node
+
+    @unittest.skipUnless(sys.platform in ("linux", "darwin") and shutil.which("tmux"),
+                         "tmux and process identity required")
+    def test_installed_extension_publishes_to_real_host(self):
+        node = self.node_for_extension()
+        launcher = shutil.which("workmux")
+        self.assertIsNotNone(launcher, "run via scripts/check.sh with the test launcher on PATH")
         install_pi(str(self.directory))
-        for fixture in ("pi-notify.test.mjs", "pi-publisher.test.mjs", "pi-reload.test.mjs", "pi-restart.test.mjs", "pi-team-prompts.test.mjs", "pi-context.test.mjs"):
+        script = Path(__file__).with_name("pi-publisher-real.test.mjs")
+        result = subprocess.run([node, str(script), str(self.target), os.path.abspath(launcher)],
+                                cwd=self.directory, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS", result.stdout)
+
+    def test_bundled_typescript_extension(self):
+        node = self.node_for_extension()
+        install_pi(str(self.directory))
+        for fixture in ("pi-notify.test.mjs", "pi-publisher.test.mjs", "pi-reload.test.mjs",
+                        "pi-restart.test.mjs", "pi-team-prompts.test.mjs", "pi-context.test.mjs"):
             with self.subTest(fixture=fixture):
                 if fixture not in ("pi-notify.test.mjs", "pi-publisher.test.mjs") and not shutil.which("tmux"):
                     self.skipTest("tmux is needed to test Pi's tmux integration")

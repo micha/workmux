@@ -2,7 +2,7 @@
 // Uses a private tmux server and a Node publisher in its real pane process session.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,6 +21,8 @@ if (!childMode) {
   const result = join(directory, "result.json");
   const environment = { ...process.env, HOME: directory, XDG_CONFIG_HOME: directory,
     XDG_RUNTIME_DIR: directory, ENV: "/dev/null", BASH_ENV: "/dev/null" };
+  delete environment.TMUX;
+  delete environment.TMUX_PANE;
   delete environment.WORKMUX_TEAM_ROLE;
   delete environment.WORKMUX_TEAM_LAUNCH_ID;
   const tmux = (...args) => execFileSync("tmux", ["-S", socket, ...args],
@@ -43,6 +45,10 @@ if (!childMode) {
   }
 } else {
   const result = process.argv[5];
+  function finish(value) {
+    writeFileSync(result + ".tmp", JSON.stringify(value));
+    renameSync(result + ".tmp", result);
+  }
   const { default: extension } = await import(pathToFileURL(resource).href);
   const [socket] = process.env.TMUX.split(/,(?=[0-9]+,[0-9]+$)/);
   const pane = process.env.TMUX_PANE;
@@ -176,9 +182,9 @@ if (!childMode) {
     assert.ok([...first.calls, ...replacement.calls, ...settledReplacement.calls].filter((call) => call.command === "workmux")
       .every((call) => call.args.slice(2, 4).join(" ") === "agent publish"));
     checks++;
-    writeFileSync(result, JSON.stringify({ checks }));
+    finish({ checks });
   } catch (error) {
-    writeFileSync(result, JSON.stringify({ error: error.stack ?? String(error) }));
+    finish({ error: error.stack ?? String(error) });
   } finally {
     process.stdout.write = originalWrite;
     globalThis.setTimeout = originalTimeout;
