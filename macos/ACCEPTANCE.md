@@ -77,7 +77,7 @@ clear_alert() { fx_tmux select-window -t "$WINDOW"; fx_tmux select-window -t "$C
 start_fixture && report working
 ```
 
-- [ ] Choose **Add SSH**, enter the trusted alias, check the suggested label
+- [ ] Choose **Add SSH**, enter the trusted alias, leave **Label** blank to use it,
   and set the remote `SOCKET` under **Advanced**. Check auto-resolution and
   separately verify the explicit executable override. Save once. No second
   confirmation, JSON editing, credential dialogue or manual reload. A live

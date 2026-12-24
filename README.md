@@ -834,9 +834,9 @@ The preference is saved in the current Pi session and follows its active branch
 on reload, resume, fork, and `/tree` navigation; new sessions default to `auto`.
 The policy controls only OSC 9 desktop notifications: native tmux bells and sidebar
 activity reports remain unchanged. `/workmux-notify-test` bypasses the policy for
-diagnostics.
+diagnostics. The test reports a write attempt or a detectable failure in Pi.
+A successful write to the terminal doesn't confirm that a banner appeared.
 
-Writing OSC 9 is a request to the terminal, not proof that a banner appeared.
 Reporting and notifications are inactive in non-interactive/RPC mode. A failed
 report doesn't stop the agent.
 
@@ -974,8 +974,9 @@ workmux --socket /path/to/tmux.sock agent watch --json
 
 `watch` samples immediately and then about once a second. It writes and flushes
 one line when the snapshot changes, including when the last agent disappears,
-plus a full unchanged snapshot every 10 seconds as a heartbeat. It uses a
-monotonic clock and does not replay transitions between samples. There is no
+plus a full heartbeat at the first sample at least 10 seconds after the last
+successful write. It uses a monotonic clock and does not replay transitions
+between samples. There is no
 background service or automatic reconnect; the process owns the stream until
 you stop it with Ctrl-C (exit 130) or SIGTERM (exit 143). A closed reader ends
 quietly with exit 0. If a complete frame cannot be written within three seconds,
@@ -1000,8 +1001,8 @@ reachable server with no reports, verified team members or alerts might send:
   `finished`, `idle`, or null for no sidebar row. Use `state` for display, not
   array length or raw phase. A stale publisher isn't a failed connection.
 - `alerts` contains pending session/window locations. Show an amber row only
-  when `visible` is true. A working agent or visible settlement can mask an
-  alert without clearing it. A window alert is never another agent.
+  when `visible` is true. A working or waiting agent or a visible settlement
+  can mask an alert without clearing it. A window alert is never another agent.
 
 See the [field definitions and example frames](tests/fixtures/activity/README.md#public-protocol).
 Names and titles have control characters replaced by spaces but can still be

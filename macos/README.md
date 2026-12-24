@@ -46,17 +46,17 @@ needn't match. See [updating the Pi integration](../README.md#optional-macos-men
 ### Local sources
 
 Choose **Add Local** for tmux on this Mac. The ordinary server name is
-`default`; choose `workmux` for the separate Workmux server. Use **Advanced**
-for a different server, an absolute socket path or tool overrides. The app
-runs the watcher directly, without a shell or an attached client.
+`default`; enter `workmux` for the separate Workmux server, or another
+server name. Use **Advanced** for an absolute socket path or tool overrides.
+The app runs the watcher directly, without a shell or an attached client.
 
 ### SSH sources
 
 Choose **Add SSH** and enter an existing trusted host alias such as `devbox`.
 Use ASCII letters, digits, dots, underscores and hyphens, starting with a
 letter or digit. Set the username, port, identity and any proxy commands in
-your existing SSH configuration, not in the alias field. Check the suggested
-label and choose the tmux server on that host.
+your existing SSH configuration, not in the alias field. Leave **Label** blank
+to use the alias. Choose the tmux server on that host.
 
 The app contacts only sources you choose. It runs system `/usr/bin/ssh` without
 a terminal, uses your SSH configuration, agent and known hosts, and requires
@@ -68,9 +68,10 @@ A failed SSH connection alone can't establish an authentication failure.
 ### Tool lookup and Advanced
 
 The app looks for `workmux` and `tmux` **on the selected machine** when
-connecting. It uses a fixed login-shell lookup, so use only trusted shell
-startup files and SSH configurations. Startup scripts should not prompt or
-print banners to stdout. After lookup, one watcher streams the fixed
+connecting, including on retry. It runs a fixed login-shell lookup. Trust the
+shell startup files and SSH configuration; startup scripts should not prompt or
+print banners to stdout. The lookup allows 10 seconds and 16 KiB of output.
+After lookup, one watcher uses that login PATH and streams the fixed
 `agent watch --json` operation. SSH arguments are individually quoted; there
 are no editable command templates.
 
@@ -111,10 +112,11 @@ travel separately through the terminal.
 
 ## Settings and recovery
 
-- **Settings…** edits saved sources. Labels and order update without reconnecting.
-  Editing a connection replaces only its watcher. Removing a source stops
-  monitoring, not tmux; use **Undo** to restore it. Invalid settings or a
-  failed write leave working monitoring in place.
+- In **Settings…**, edit a label or choose **Move Up** or **Move Down** without
+  reconnecting. Editing a connection replaces only its watcher. Removing a
+  source stops monitoring, not tmux; use **Undo Removal** to restore the last
+  source removed during this launch. Invalid settings or a failed write leave
+  working monitoring in place.
 - On connection failure or 30 seconds without a valid frame, the app removes
   just that source from live results. It measures receipt time locally and
   rechecks on wake. Transient failures retry with randomized backoff capped

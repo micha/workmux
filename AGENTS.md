@@ -165,8 +165,10 @@
   and mark active reports stale at 45 seconds. Idle and settled publishers do
   not poll. Use blocking prompt and final settlement events, not low-level
   run-end events. Sanitize terminal payloads. Neither report state nor emit
-  escapes in non-interactive/RPC modes. Desktop
-  notification policy gates OSC 9 only, never native bells or state publication.
+  escapes in non-interactive/RPC modes. Desktop notification policy gates
+  OSC 9 only, never native bells or state publication. Keep `workmux:diagnostic`
+  events payload-free: component, result and fixed reason only. Never infer
+  banner delivery from a write attempt.
   Resolve automatic team policy from verified live membership, not launch
   environment alone; restore session preferences from the active branch on
   session start and tree navigation. Keep the diagnostic notification ungated.
@@ -265,9 +267,12 @@ python3 -m pip install -e .
 - The TypeScript notification tests use Node 24+ for native TypeScript loading.
   Without a suitable Node version they are skipped; check for skips when changing
   the extension. Node is not a workmux runtime dependency.
-- Pi extension tests cover event payloads and private tmux state reporting
-  without model calls or changes to real Pi settings. Model-backed end-to-end
-  sessions have not been validated.
+- Pi extension tests cover event payloads and publishing to a private tmux
+  host with installed extension resources. With Pi available,
+  `tests/test_pi_questionnaire_real.py` runs an offline blocking selector
+  using a virtual model that cannot route to a provider. Keep its agent
+  directory, settings and server disposable. No physical model calls or
+  real desktop notification delivery are required or asserted.
 - Integration coverage has been exercised with tmux 3.8 on Linux; the pinned
   flake has been built and tested on `aarch64-linux`. Do not imply other
   tmux versions, platforms, or terminal notification implementations have been
