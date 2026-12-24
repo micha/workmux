@@ -72,7 +72,7 @@ final class LocalMenuControllerTests: XCTestCase {
     }
 
     @MainActor
-    func testRepeatedReloadsReapBeforeReplacementAndUseNewConnectionIdentity() async throws {
+    func testRepeatedUnchangedReloadsKeepTheConnectionIdentityAndChild() async throws {
         let harness = try RuntimeTestHarness()
         let child = try harness.watcher("worker", body:
             RuntimeTestHarness.emit(try runtimeFixture("multiple-linked")) + "exec /bin/sleep 30")
@@ -86,7 +86,8 @@ final class LocalMenuControllerTests: XCTestCase {
         _ = await (first, second)
         let ready = await eventually { controller.presentation.sources.first?.isLive == true }
         if ready {
-            XCTAssertNotEqual(controller.presentation.sources.first?.activity?.id, original)
+            XCTAssertEqual(controller.presentation.sources.first?.activity?.id, original)
+            XCTAssertEqual(try harness.launches("worker").count, 1)
             XCTAssertFalse(FileManager.default.fileExists(atPath: harness.file("worker.overlap").path))
         }
         await controller.shutdown()
@@ -142,6 +143,9 @@ final class LocalMenuControllerTests: XCTestCase {
         let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL))
         await controller.reload()
         _ = await eventually { controller.presentation.sources.first?.isLive == true }
+        var changed = harness.source("racing", executable: child)
+        changed["server"] = "changed-server"
+        try harness.writeSources([changed])
         let reload = Task { await controller.reload() }
         _ = await eventually { controller.presentation.state == .connecting }
         await controller.shutdown()

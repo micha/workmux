@@ -5,7 +5,10 @@ import XCTest
 
 final class SourceSupervisorFailureTests: XCTestCase {
     private func source(_ id: String = "one") throws -> LocalSource {
-        LocalSource(id: id, label: "Source " + id, command: try ActivityWatchCommand(
+        LocalSource(settings: SourceSettings(
+            id: id, label: "Source " + id, kind: .local,
+            executable: "/not-installed/" + id, server: "default"
+        ), command: try ActivityWatchCommand(
             executableURL: URL(fileURLWithPath: "/not-installed/" + id),
             selector: .server("default"), environment: [:]
         ))
