@@ -7,6 +7,7 @@ import WorkmuxMenuPresentation
 @MainActor
 public final class LocalMenuController {
     public private(set) var presentation = MenuPresentation()
+    public var sourceSettings: [SourceSettings] { sources.map(\.settings) }
 
     private let store: LocalSettingsStore
     private let onChange: @MainActor (MenuPresentation) -> Void
@@ -57,6 +58,30 @@ public final class LocalMenuController {
         }
         lifecycleTask = operation
         await operation.value
+    }
+
+    /// Validation and the atomic write both precede the single configuration
+    /// diff. A rejected candidate never disturbs an existing watcher.
+    @discardableResult
+    public func save(settings: [SourceSettings]) async -> Bool {
+        guard !shuttingDown else { return false }
+        let previous = lifecycleTask
+        let operation = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.shuttingDown else { return false }
+            do {
+                let configuration = try self.store.save(settings: settings)
+                await self.apply(configuration)
+                return true
+            } catch {
+                self.notice = (error as? LocalSettingsError)?.userMessage
+                    ?? "Unable to save settings. Existing monitoring is unchanged."
+                self.publish()
+                return false
+            }
+        }
+        lifecycleTask = Task { _ = await operation.value }
+        return await operation.value
     }
 
     /// A source-scoped user retry joins configuration changes and cleanup. Other
@@ -121,15 +146,35 @@ public final class LocalMenuController {
             return
         }
 
-        notice = nil
-        invalidateConnections()
+        await apply(configuration)
+    }
+
+    private func apply(_ configuration: LocalSourceConfiguration) async {
+        let oldSources = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        let newSources = Dictionary(uniqueKeysWithValues: configuration.sources.map { ($0.id, $0) })
+        let changed = Set(oldSources.keys.filter { id in
+            guard let new = newSources[id], let old = oldSources[id] else { return true }
+            return old.kind != new.kind || old.command != new.command
+        })
+        var retired: [Connection] = []
+        for id in changed {
+            if let connection = connections.removeValue(forKey: id) {
+                connection.supervisor.deactivate()
+                retired.append(connection)
+            }
+        }
+        // Preserve live state and connection identity for rename/reorder and
+        // all other unaffected sources. Removed callbacks are invalid already.
         sources = configuration.sources
-        states = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, .connecting) })
+        states = Dictionary(uniqueKeysWithValues: sources.map { source in
+            (source.id, changed.contains(source.id) ? .connecting : states[source.id] ?? .connecting)
+        })
+        notice = nil
         publish()
-        await stopConnections()
+        await stopConnections(retired)
         guard !shuttingDown else { return }
 
-        for source in sources {
+        for source in sources where connections[source.id] == nil {
             let id = UUID()
             let supervisor = SourceSupervisor(source: source, runtime: runtime) { [weak self] state in
                 guard let self, !self.shuttingDown, self.connections[source.id]?.id == id else { return }
@@ -149,6 +194,10 @@ public final class LocalMenuController {
     private func stopConnections() async {
         let old = Array(connections.values)
         connections.removeAll()
+        await stopConnections(old)
+    }
+
+    private func stopConnections(_ old: [Connection]) async {
         await withTaskGroup(of: Void.self) { group in
             for connection in old {
                 group.addTask { await connection.supervisor.stop() }

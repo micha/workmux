@@ -202,7 +202,7 @@ final class SourceSupervisorTests: XCTestCase {
     }
 
     @MainActor
-    func testReloadAndRemovalCancelRetriesAndRejectOldCallbacks() async throws {
+    func testUnchangedReloadPreservesRetryAndRemovalRejectsOldCallbacks() async throws {
         let harness = try RuntimeTestHarness()
         let factory = SupervisionTestFactory()
         let controller = try await configured(harness, factory)
@@ -213,19 +213,20 @@ final class SourceSupervisorTests: XCTestCase {
         async let first: Void = controller.reload()
         async let second: Void = controller.reload()
         _ = await (first, second)
-        XCTAssertEqual(factory.children.count, 3)
+        XCTAssertEqual(factory.children.count, 1)
         old.emit(snapshot)
-        factory.children[1].emit(snapshot)
         await Task.yield()
         XCTAssertEqual(controller.presentation.counts.total, 0)
-        factory.children[2].emit(snapshot)
+        await controller.retry(sourceID: "one")
+        _ = await eventually { factory.children.count == 2 }
+        factory.children[1].emit(snapshot)
         _ = await eventually { controller.presentation.counts.working == 1 }
         try harness.writeSources([])
         await controller.reload()
         factory.clock.advance(by: .seconds(1000))
         controller.systemDidWake()
         for _ in 0..<10 { await Task.yield() }
-        XCTAssertEqual(factory.children.count, 3)
+        XCTAssertEqual(factory.children.count, 2)
         XCTAssertEqual(controller.presentation.state, .noSources)
         XCTAssertEqual(controller.presentation.counts.total, 0)
         XCTAssertEqual(factory.overlapCount, 0)
@@ -243,6 +244,7 @@ final class SourceSupervisorTests: XCTestCase {
         factory.clock.advance(by: .seconds(30))
         controller.systemDidWake()
         _ = await eventually { old.cancellationCount == 1 }
+        try harness.writeSources([harness.source("one", executable: harness.file("changed-one"))])
         let first = Task { await controller.reload() }
         let second = Task { await controller.reload() }
         _ = await eventually { controller.presentation.state == .connecting }
@@ -255,7 +257,7 @@ final class SourceSupervisorTests: XCTestCase {
         old.finish()
         await first.value
         await second.value
-        XCTAssertEqual(factory.children.count, 3)
+        XCTAssertEqual(factory.children.count, 2)
         XCTAssertEqual(factory.overlapCount, 0)
         await controller.shutdown()
         XCTAssertTrue(factory.children.allSatisfy(\.isReaped))
