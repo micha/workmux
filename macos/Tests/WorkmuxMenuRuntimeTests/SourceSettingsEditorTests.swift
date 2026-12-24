@@ -157,6 +157,86 @@ final class SourceSettingsEditorTests: XCTestCase {
     }
 
     @MainActor
+    func testMoveBoundariesUnknownIDsAndUnsupportedOffsetsDoNotSave() async throws {
+        let original = [local("one", "First"), local("two", "Second"), local("three", "Third")]
+        let store = EditorTestStore(settings: original)
+        let editor = store.editor()
+        editor.edit(sourceID: "two")
+        var draft = try XCTUnwrap(editor.draft)
+        draft.label = "Unsaved label"
+        editor.update(draft)
+        for (id, offset) in [("one", -1), ("three", 1), ("missing", -1), ("two", 0), ("two", Int.max)] {
+            let moved = await editor.move(sourceID: id, offset: offset)
+            XCTAssertFalse(moved)
+        }
+        XCTAssertEqual(store.attempts.count, 0)
+        XCTAssertEqual(store.settings, original)
+        XCTAssertEqual(editor.draft, draft)
+        await editor.shutdown()
+    }
+
+    @MainActor
+    func testMoveUsesStableIDAndPreservesUnsavedDraftErrorsAndRemovalUndo() async throws {
+        let store = EditorTestStore(settings: [local("one", "First"), local("two", "Second"), local("three", "Third")])
+        let editor = store.editor()
+        editor.edit(sourceID: "one")
+        var draft = try XCTUnwrap(editor.draft)
+        draft.label = "Third"
+        editor.update(draft)
+        let rejected = await editor.saveDraft()
+        XCTAssertFalse(rejected)
+        let errors = editor.fieldErrors
+        let removed = await editor.remove(sourceID: "two")
+        XCTAssertTrue(removed)
+        XCTAssertTrue(editor.canUndoRemoval)
+
+        let moved = await editor.move(sourceID: "three", offset: -1)
+        XCTAssertTrue(moved)
+        XCTAssertEqual(store.settings.map(\.id), ["three", "one"])
+        XCTAssertEqual(store.attempts.last?.map(\.id), ["three", "one"])
+        XCTAssertEqual(store.settings.map(\.label), ["Third", "First"])
+        XCTAssertEqual(editor.draft, draft)
+        XCTAssertEqual(editor.fieldErrors, errors)
+        XCTAssertTrue(editor.canUndoRemoval)
+
+        let restored = await editor.undoRemoval()
+        XCTAssertTrue(restored)
+        XCTAssertEqual(store.settings.map(\.id), ["three", "two", "one"])
+        XCTAssertEqual(editor.draft, draft)
+        XCTAssertEqual(editor.fieldErrors, errors)
+        XCTAssertFalse(editor.canUndoRemoval)
+        await editor.shutdown()
+    }
+
+    @MainActor
+    func testMoveDownPersistsOrderAndFailedMoveKeepsDraftAndUndo() async throws {
+        let store = EditorTestStore(settings: [local("one", "First"), local("two", "Second"), local("three", "Third")])
+        let editor = store.editor()
+        let moved = await editor.move(sourceID: "one", offset: 1)
+        XCTAssertTrue(moved)
+        XCTAssertEqual(store.settings.map(\.id), ["two", "one", "three"])
+        let removed = await editor.remove(sourceID: "three")
+        XCTAssertTrue(removed)
+        editor.edit(sourceID: "one")
+        var draft = try XCTUnwrap(editor.draft)
+        draft.label = "Unsaved"
+        editor.update(draft)
+        store.acceptsSaves = false
+        let failed = await editor.move(sourceID: "one", offset: -1)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(store.settings.map(\.id), ["two", "one"])
+        XCTAssertEqual(editor.draft, draft)
+        XCTAssertTrue(editor.canUndoRemoval)
+        XCTAssertNotNil(editor.notice)
+        store.acceptsSaves = true
+        let restored = await editor.undoRemoval()
+        XCTAssertTrue(restored)
+        XCTAssertEqual(store.settings.map(\.id), ["two", "one", "three"])
+        XCTAssertEqual(editor.draft, draft)
+        await editor.shutdown()
+    }
+
+    @MainActor
     func testFailedWriteKeepsTheDraftAndExistingConfiguration() async throws {
         let original = local("one", "First")
         let store = EditorTestStore(settings: [original])

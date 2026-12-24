@@ -87,6 +87,20 @@ private struct SourceSettingsRootView: View {
                                 .cornerRadius(6)
                             }
                             .buttonStyle(.plain)
+                            HStack {
+                                Button("Move Up") {
+                                    Task { await model.editor.move(sourceID: source.id, offset: -1) }
+                                }
+                                .disabled(model.editor.isBusy || model.editor.sources.first?.id == source.id)
+                                .accessibilityLabel(Text(verbatim: "Move \(source.label) up"))
+                                Button("Move Down") {
+                                    Task { await model.editor.move(sourceID: source.id, offset: 1) }
+                                }
+                                .disabled(model.editor.isBusy || model.editor.sources.last?.id == source.id)
+                                .accessibilityLabel(Text(verbatim: "Move \(source.label) down"))
+                            }
+                            .font(.caption)
+                            .padding(.horizontal, 8)
                         }
                     }
                 }
