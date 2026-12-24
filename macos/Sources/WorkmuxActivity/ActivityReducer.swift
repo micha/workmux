@@ -38,6 +38,11 @@ public struct ActivityRow: Identifiable, Equatable, Sendable {
     public let agent: ActivityAgent
 }
 
+public struct ActivityAlertRow: Identifiable, Equatable, Sendable {
+    public let id: ActivityAlertRowID
+    public let alert: ActivityAlert
+}
+
 public struct ActivitySession: Identifiable, Equatable, Sendable {
     public let id: ActivitySessionID
     public let name: String
@@ -54,10 +59,30 @@ public struct SourceActivity: Identifiable, Equatable, Sendable {
         self.snapshot = snapshot
     }
 
+    /// Render the host's projection, not a second interpretation of its facts.
     public var rows: [ActivityRow] {
-        snapshot.agents.map {
-            ActivityRow(id: ActivityRowID(source: id, location: $0.location), agent: $0)
+        snapshot.agents.filter { $0.state != nil }.map(row)
+    }
+
+    /// Stale reports explain publisher health without making a source unknown.
+    /// A verified idle team member can occur in both rows and diagnostics.
+    public var diagnostics: [ActivityRow] {
+        snapshot.agents.filter { $0.health == .stale }.map(row)
+    }
+
+    /// Masked alerts remain in snapshot.alerts, but never add a visible triangle.
+    public var alerts: [ActivityAlertRow] {
+        snapshot.alerts.filter(\.visible).map {
+            ActivityAlertRow(
+                id: ActivityAlertRowID(source: id, serverID: snapshot.serverID, location: $0.location),
+                alert: $0)
         }
+    }
+
+    private func row(_ agent: ActivityAgent) -> ActivityRow {
+        ActivityRow(
+            id: ActivityRowID(source: id, serverID: snapshot.serverID, location: agent.location),
+            agent: agent)
     }
 
     /// Group locations by session without sorting mutable names or indexes.
@@ -75,7 +100,7 @@ public struct SourceActivity: Identifiable, Equatable, Sendable {
         }
         return order.map {
             ActivitySession(
-                id: ActivitySessionID(source: id, sessionID: $0),
+                id: ActivitySessionID(source: id, serverID: snapshot.serverID, sessionID: $0),
                 name: names[$0]!,
                 rows: grouped[$0]!
             )
@@ -86,11 +111,12 @@ public struct SourceActivity: Identifiable, Equatable, Sendable {
     public var counts: ActivityCounts {
         var states: [ActivityPaneID: ActivityState] = [:]
         for agent in snapshot.agents {
-            let pane = ActivityPaneID(source: id, paneID: agent.paneID)
-            if let previous = states[pane], previous.priority >= agent.state.priority {
+            guard let state = agent.state else { continue }
+            let pane = ActivityPaneID(source: id, serverID: snapshot.serverID, paneID: agent.paneID)
+            if let previous = states[pane], previous.priority >= state.priority {
                 continue
             }
-            states[pane] = agent.state
+            states[pane] = state
         }
         var attention = 0
         var working = 0
