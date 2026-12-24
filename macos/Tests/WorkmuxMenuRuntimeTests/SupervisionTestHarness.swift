@@ -1,6 +1,13 @@
 import Foundation
-import WorkmuxActivity
+@testable import WorkmuxActivity
 @testable import WorkmuxMenuRuntime
+
+extension SourceState {
+    var isRetrying: Bool {
+        if case .retrying = self { return true }
+        return false
+    }
+}
 
 /// Advances continuous elapsed time without wall-clock waits or real children.
 final class SupervisionTestClock: @unchecked Sendable {
@@ -53,10 +60,10 @@ final class SupervisionTestWatch: @unchecked Sendable {
     let command: ActivityWatchCommand
     private let receive: @Sendable (ActivitySnapshot) -> Void
     private let lock = NSLock()
-    private var reaped = false
+    private var termination: LocalWatchTermination?
     private var held = false
     private var cancellations = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [CheckedContinuation<LocalWatchTermination, Never>] = []
 
     init(command: ActivityWatchCommand, receive: @escaping @Sendable (ActivitySnapshot) -> Void) {
         self.command = command
@@ -65,7 +72,7 @@ final class SupervisionTestWatch: @unchecked Sendable {
 
     var isReaped: Bool {
         lock.lock(); defer { lock.unlock() }
-        return reaped
+        return termination != nil
     }
 
     var cancellationCount: Int {
@@ -80,29 +87,34 @@ final class SupervisionTestWatch: @unchecked Sendable {
     // Intentionally permits old callbacks after reap to test identity rejection.
     func emit(_ snapshot: ActivitySnapshot) { receive(snapshot) }
 
-    func finish() {
+    func finish(_ reason: LocalWatchTermination.Reason = .endOfFile,
+                stderrByteCount: Int = 0, stderrTruncated: Bool = false) {
         lock.lock()
-        reaped = true
+        guard termination == nil else { lock.unlock(); return }
+        let result = LocalWatchTermination(
+            reason: reason, stderrByteCount: stderrByteCount, stderrTruncated: stderrTruncated
+        )
+        termination = result
         let pending = waiters
         waiters.removeAll()
         lock.unlock()
-        for waiter in pending { waiter.resume() }
+        for waiter in pending { waiter.resume(returning: result) }
     }
 
-    private func wait() async {
+    private func wait() async -> LocalWatchTermination {
         await withCheckedContinuation { continuation in
             lock.lock()
-            let ready = reaped
-            if !ready { waiters.append(continuation) }
+            let result = termination
+            if result == nil { waiters.append(continuation) }
             lock.unlock()
-            if ready { continuation.resume() }
+            if let result { continuation.resume(returning: result) }
         }
     }
 
-    private func cancel() async {
+    private func cancel() async -> LocalWatchTermination {
         let shouldFinish = requestCancellation()
-        if shouldFinish { finish() }
-        await wait()
+        if shouldFinish { finish(.cancelled) }
+        return await wait()
     }
 
     private func requestCancellation() -> Bool {

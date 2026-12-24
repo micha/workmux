@@ -61,7 +61,7 @@ final class SSHSourceIntegrationTests: XCTestCase {
             await controller.reload()
             _ = await eventually {
                 controller.presentation.sources.first?.isLive == true
-                    && controller.presentation.sources.last?.state == .offline
+                    && controller.presentation.sources.last?.state.isRetrying == true
             }
             let localID = controller.presentation.sources.first?.activity?.id
             XCTAssertEqual(controller.presentation.state, .partiallyUnavailable)
@@ -92,7 +92,7 @@ final class SSHSourceIntegrationTests: XCTestCase {
         let controller = LocalMenuController(store: LocalSettingsStore(url: harness.settingsURL), runtime: fake.runtime)
         await controller.reload()
         _ = await eventually {
-            controller.presentation.sources.first?.state == .offline
+            controller.presentation.sources.first?.state.isRetrying == true
                 && controller.presentation.sources.last?.isLive == true
         }
         let remoteID = controller.presentation.sources.last?.activity?.id
@@ -136,7 +136,7 @@ final class SSHSourceIntegrationTests: XCTestCase {
         // Identical fixture pane IDs are scoped to their configured source.
         XCTAssertEqual(controller.presentation.counts, ActivityCounts(attention: 2, working: 2, finished: 2))
         try Data().write(to: harness.file("disconnect SSH"))
-        _ = await eventually { controller.presentation.sources.last?.state == .offline }
+        _ = await eventually { controller.presentation.sources.last?.state.isRetrying == true }
         XCTAssertEqual(controller.presentation.counts, ActivityCounts(attention: 1, working: 1, finished: 1))
         XCTAssertEqual(controller.presentation.state, .partiallyUnavailable)
         XCTAssertEqual(controller.presentation.sources.last?.sessions.count, 0)

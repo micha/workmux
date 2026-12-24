@@ -48,8 +48,8 @@ final class FakeSSHRuntime: @unchecked Sendable {
         }
         let watch = LocalActivityWatch.start(command: effective, onSnapshot: receive)
         return SourceWatchHandle(
-            waitForTermination: { _ = await watch.waitForTermination() },
-            cancelAndReap: { _ = await watch.cancelAndReap() }
+            waitForTermination: { await watch.waitForTermination() },
+            cancelAndReap: { await watch.cancelAndReap() }
         )
     }
 }
