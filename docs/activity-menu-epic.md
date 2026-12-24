@@ -1,6 +1,7 @@
 # Epic: Workmux activity, notifications, and the macOS menu
 
-**Status: Approved. M0 complete; implementation in progress.** The [design review](activity-redesign.md)
+**Status: Implementation integrated. Apple SDK and desktop checks pending.**
+See the [verification record](#integrated-verification). The [design review](activity-redesign.md)
 explains the architecture. This epic defines the work and acceptance criteria.
 [Version 1 results](#version-1-archive) are historical, not evidence for this redesign.
 
@@ -181,25 +182,25 @@ them before M5.
 
 **Host · Requires M0.** Test pure projection and private tmux snapshots.
 
-- [ ] Separate pane reports, native window alerts, and projected rows in
+- [x] Separate pane reports, native window alerts, and projected rows in
   `workmux/core.py` and the activity reader. Reuse the batched team checks.
   One projection passes every M0 visibility case for both consumers.
-- [ ] Preserve managed-session filtering, linked locations, stable ordering,
+- [x] Preserve managed-session filtering, linked locations, stable ordering,
   verified idle teams, and independent context utilization. No per-pane tmux calls.
-- [ ] Round-trip the sidebar cache with the new types. Verify navigation targets,
+- [x] Round-trip the sidebar cache with the new types. Verify navigation targets,
   window-status priority, publisher election, and changed-only status writes.
 
 ### M2 — Guard publisher ownership and expire abandoned work
 
 **Host · Requires M1.** Use a fake clock and private tmux race tests.
 
-- [ ] Bind a publisher to the server incarnation and content pane. Check the
+- [x] Bind a publisher to the server incarnation and content pane. Check the
   current owner and ordering in tmux at mutation time. Late claims, writes, and
   shutdowns cannot replace or clear a newer owner, even across reload or respawn.
-- [ ] Test dead or repurposed panes, stale PIDs, a replacement server at the same
+- [x] Test dead or repurposed panes, stale PIDs, a replacement server at the same
   socket, and recovery without replay. Manual reports remain unleased and cannot
   silently replace or clear a live owned report.
-- [ ] Start with renewal every 15 seconds for working/waiting and expiry after
+- [x] Start with renewal every 15 seconds for working/waiting and expiry after
   45 seconds without a successful update. Drop a final update while the process
   lives: stale work must disappear even as watcher heartbeats continue. Measure
   subprocess and redraw costs. No periodic publication for idle agents.
@@ -220,16 +221,16 @@ don't renew.
 **Pi · Requires M0; finish against M2.** Use Node 24+ lifecycle fixtures and a
 private tmux server, without model calls.
 
-- [ ] In `workmux/resources/pi-notify.ts`, use blocking prompt boundaries and
+- [x] In `workmux/resources/pi-notify.ts`, use blocking prompt boundaries and
   final settlement, including retries, continuations, errors, and aborts. Closing
   a prompt cannot overwrite a later settlement. Keep reload readiness checks intact.
-- [ ] Under slow or failing publication, retain at most one in-flight update and
+- [x] Under slow or failing publication, retain at most one in-flight update and
   the newest pending state. Check actual results, renew the current state, and
   stop timers and obsolete work on reload/shutdown. Pi remains responsive.
-- [ ] A short question between samples still gets a notification decision. Test
+- [x] A short question between samples still gets a notification decision. Test
   all four notification modes, verified team membership, branch preferences, the
   ungated diagnostic, and synchronous bells independent of desktop policy.
-- [ ] Distinguish suppressed, attempted, and detectable failed OSC 9 writes without
+- [x] Distinguish suppressed, attempted, and detectable failed OSC 9 writes without
   logging content or claiming a banner appeared. Noninteractive/RPC modes stay
   silent. Regression-test team registration, context, guidance, reload, and restart.
 
@@ -237,16 +238,16 @@ private tmux server, without model calls.
 
 **Host · Requires M1 and M2.** Test the CLI, private servers, and real pipes.
 
-- [ ] `agent list --json` and `agent watch --json` share one reader and encoder.
+- [x] `agent list --json` and `agent watch --json` share one reader and encoder.
   Each frame identifies the protocol and opaque server incarnation. Include safe
   agent facts, health, projected visibility, and located native alerts with their
   own visibility. A server replacement cannot inherit the old identity.
-- [ ] Match M0 fixtures. Exclude ownership tokens, PIDs, directories, raw options,
+- [x] Match M0 fixtures. Exclude ownership tokens, PIDs, directories, raw options,
   and terminal contents. Sanitize labels. Use one bounded read-only command queue
   with no server startup, attachment, sidebar cache, Git, or checkout work.
-- [ ] Preserve the 3-second/16 MiB tmux read limit, 4 MiB frame limit before LF,
+- [x] Preserve the 3-second/16 MiB tmux read limit, 4 MiB frame limit before LF,
   and 3-second write deadline. Failed samples never produce fabricated empty data.
-- [ ] Sample immediately and then about once per second. Send changes, including
+- [x] Sample immediately and then about once per second. Send changes, including
   empty, plus a full 10-second heartbeat. Renewals alone do not change public
   frames. Test backpressure, closed readers, and bounded shutdown.
 
@@ -255,12 +256,12 @@ private tmux server, without model calls.
 **Mac activity · Requires M0; finish against M4.** Run Foundation XCTest cases
 in `WorkmuxActivity` against both shared examples and real producer frames.
 
-- [ ] Reject unsupported versions explicitly, without a legacy decoder. Reject
+- [x] Reject unsupported versions explicitly, without a legacy decoder. Reject
   malformed, duplicate, incomplete, oversized, and invalid UTF-8 frames safely.
-- [ ] Replace each source atomically. Reset identity on replacement or reconnect.
+- [x] Replace each source atomically. Reset identity on replacement or reconnect.
   Keep every linked location but count each pane once per source, using the
   strongest visible state. Idle rows and native alerts never add agent counts.
-- [ ] Preserve host ordering and visibility without interpreting native flags.
+- [x] Preserve host ordering and visibility without interpreting native flags.
   Test renamed labels, empty replacements, hidden reports, and stale publishers.
 
 ### M6 — Explain connection failures and recover independently
@@ -268,13 +269,13 @@ in `WorkmuxActivity` against both shared examples and real producer frames.
 **Mac runtime · Requires M0.** Exercise `SourceSupervisor` with fake children,
 SSH, clocks, and wake events.
 
-- [ ] Preserve typed termination reasons from `LocalActivityWatch`. Distinguish
+- [x] Preserve typed termination reasons from `LocalActivityWatch`. Distinguish
   known launch, decoding, version, timeout, and exit failures. Never guess an SSH
   authentication failure or expose raw diagnostics.
-- [ ] After failure or 30 seconds without a valid frame, exclude just that
+- [x] After failure or 30 seconds without a valid frame, exclude just that
   source. Retry transient failures with capped backoff and jitter. Give a clear
   corrective action for incompatibility instead of repeatedly relaunching.
-- [ ] **Retry Now**, wake, late frames, and quit preserve one watcher per source,
+- [x] **Retry Now**, wake, late frames, and quit preserve one watcher per source,
   bounded latest-snapshot delivery, immediate invalidation, and reaping before
   replacement. Assert healthy watchers retain their connections and data.
 
@@ -283,26 +284,29 @@ SSH, clocks, and wake events.
 **Mac activity · Requires M5's fixture-tested consumer and M6.** Test pure
 presentation values, then exercise the real app with the controlled producer.
 
-- [ ] Verify all eight combinations, order, deduplication, transitions back to
-  icon only, and independent `? N` updates without opening the menu. Test red
-  and amber triangles alone and together. Fix rendering in SwiftUI if practical;
+- [x] Verify all eight presentation values, order, deduplication, transitions
+  back to icon only, independent `? N`, and red and amber triangles alone and
+  together.
+- [ ] Verify those transitions in the closed status item without opening the
+  menu. Fix rendering in SwiftUI if practical;
   use a thin AppKit status item only if needed to pass the desktop test.
-- [ ] Verify source/session grouping, counts, window-only alerts, stale reports,
-  **Finished** wording, dim idle rows, and undimmed context warnings. Opening the
-  menu never switches panes or clears alerts.
-- [ ] Check VoiceOver, light/dark appearance, long literal labels, scrolling,
-  and reachable actions. Record desktop results separately from XCTest results.
+- [x] Verify presentation values for source/session grouping, counts, window-only
+  alerts, stale reports, **Finished** wording, dim idle rows and undimmed context
+  warnings.
+- [ ] Check VoiceOver, light/dark appearance, long literal labels, scrolling
+  and reachable actions. Confirm opening the menu never switches panes or
+  clears alerts. Record desktop results separately from XCTest results.
 
 ### M8 — Apply only changed settings
 
 **Mac runtime · Requires M6.** Assert watcher identities, launch counts, and
 cleanup order in `LocalMenuController` tests.
 
-- [ ] Validate the entire candidate configuration and save atomically. A failed
+- [x] Validate the entire candidate configuration and save atomically. A failed
   validation or write leaves monitoring unchanged. Use one configuration diff.
-- [ ] Rename and reorder in place. Start only additions, invalidate removals
+- [x] Rename and reorder in place. Start only additions, invalidate removals
   immediately, and reap changed connections before restarting them.
-- [ ] Race edits, retry, removal, and quit. No stale callbacks, overlapping
+- [x] Race edits, retry, removal, and quit. No stale callbacks, overlapping
   watchers, or orphaned children; unaffected sources stay live throughout.
 
 ### M9 — Configure sources from the menu
@@ -310,27 +314,30 @@ cleanup order in `LocalMenuController` tests.
 **Mac runtime · Requires M8.** Test the editor and resolver with isolated files
 and fake SSH, then repeat setup from Finder.
 
-- [ ] Add Local defaults to `default`; Add SSH takes an existing alias. Generate
+- [x] Add Local defaults to `default`; Add SSH takes an existing alias. Generate
   IDs and labels. Resolve tools only on the chosen machine with bounded, fixed
   operations. Keep path and socket overrides under Advanced.
-- [ ] An SSH-only setup needs no local Workmux or tmux. Keep noninteractive
+- [x] An SSH-only setup needs no local Workmux or tmux. Keep noninteractive
   authentication, host-key verification, and separately quoted arguments. No
   host enumeration, arbitrary command templates, or extra trust prompts.
-- [ ] Mark invalid fields in place. A valid but unreachable source can be saved
-  and retried. Save applies immediately; removal offers Undo without touching
-  tmux. Quit and relaunch resume saved monitoring without editing JSON.
+- [x] Exercise field errors, saving and retrying an unreachable source,
+  immediate application, removal and Undo without touching tmux in isolated
+  editor and controller tests.
+- [ ] Verify the form and source actions from Finder. Quit and relaunch must
+  resume saved monitoring without editing JSON.
 
 ### M10 — Verify the integrated revision
 
 **Integration lead · Requires M1–M9, including both interoperability checks.**
 
-- [ ] Exercise an actual blocking extension questionnaire without a model call.
-  Compare the facts, native flags, sidebar, wire frame, closed menu, and OSC 9
-  decision independently while selected, backgrounded, cleared, and answered.
-- [ ] Repeat across shared windows, linked sessions, publisher replacement,
+- [x] Exercise an actual blocking extension questionnaire without a model call.
+  Compare the facts, native flags, sidebar, wire frame, Swift presentation
+  values and OSC 9 decision while selected, backgrounded, cleared and answered.
+- [ ] Repeat with the closed menu on a Mac. Record any actual banner separately.
+- [x] Repeat across shared windows, linked sessions, publisher replacement,
   missed updates, server restart, and protocol mismatch. Use private sockets,
   temporary Pi directories, and isolated app settings only.
-- [ ] Follow [development validation](../AGENTS.md): `scripts/check.sh`,
+- [x] Follow [development validation](../AGENTS.md): `scripts/check.sh`,
   `scripts/check-install.sh`, Node 24+ coverage, relevant Nix checks, and
   `git diff --check`. Record skips. Update CLI help, user guides, agent contracts,
   and the [desktop checklist](../macos/ACCEPTANCE.md) with the changed behavior.
@@ -341,6 +348,89 @@ and fake SSH, then repeat setup from Finder.
   closed redraw, accessibility, settings edits, sleep/wake, network loss and
   recovery, and quit with cleanup. Record OS and architecture. Untested desktop
   checks, including macOS 13, remain **PENDING** regardless of CI results.
+
+## Integrated verification
+
+Four teams started from `7dea51d` after the examples were frozen. Host and Pi
+reviewed each other's ownership and shutdown handling. The two Mac teams
+cross-checked discovery, child cleanup, settings changes and menu actions.
+The following results are from Linux aarch64, not an Apple SDK build.
+
+### Source and installation
+
+At `3780608` with Python 3.14.10, Node 24.22.2, Pi 1.10.0 and tmux 3.8:
+
+| Check | Result |
+| --- | --- |
+| `nix develop --command scripts/check.sh` | 560 passed, no skips |
+| `nix develop --command scripts/check-install.sh` | 560 passed outside the checkout with the temporary pipx install, no skips |
+| `nix build --no-link` and `nix flake check -L` | Passed on `aarch64-linux`; 545 passed, 15 skipped (13 require Pi and two require `less`) |
+| CLI help, Swift frontend parse, isolated menu callbacks, `git diff --check` | Passed |
+
+The two full runs included Node notification, bounded publication and
+installed extension → real host tests. An earlier run exposed a private test
+server exiting between restart scenarios. `fb98034` keeps just that test's
+server alive between cases. Both full suites passed after the fix. Production
+sources are unchanged since `b8d545f`.
+
+### Blocking questions and publisher health
+
+At `b8d545f`, an isolated pipx install ran Pi 1.10.0 offline on a private tmux
+3.8 server. A real blocking extension selector opened during a run, before
+dispatch to any physical model. We compared the pane report, native flags,
+rendered sidebar, `agent list --json` and the Swift presentation derived
+from those bytes:
+
+| Observation | Question pane | Swift suffix and unique counts |
+| --- | --- | --- |
+| Selected, then backgrounded with a bell | Waiting, red ▲ | ▲ · 1 attention |
+| Selected to clear the bell, then backgrounded again | Still waiting, red ▲ | ♥ ▲ · 1 working, 1 attention |
+| Answered with no bell | Working, ♥ | ♥ · 2 working |
+
+The second working pane forced a new sidebar sample after clearing. A separate
+capture with terminal attributes confirmed red (SGR 31) in all four waiting
+conditions. Pi made one OSC 9 attempt before the answer; clearing the bell
+and changing windows caused none. Settlement made its own decision. This
+does **not** verify a desktop banner. [The regression test](../tests/test_pi_questionnaire_real.py)
+repeats the Pi, tmux, sidebar and wire checks without Swift.
+
+In a separate real-clock run the installed watcher emitted the initial
+waiting frame and four unchanged heartbeats. With no final update, the live
+publisher's report became stale at 45 seconds. The source stayed healthy,
+the triangle disappeared and the next publication restored working. We also
+checked a rejected late exit, byte-identical renewal, two panes linked into
+two sessions (four locations, two agents), a missing server and a fresh
+identity at the same socket.
+
+### Swift checks on Linux
+
+An isolated Swift 6.4 Foundation build substituted Glibc for Darwin in a
+temporary copy only. **151 filtered XCTest methods passed**: 99 runtime,
+19 presentation and 33 decoder/framer/reducer. This includes fake SSH,
+fake wake events and settings changes. Feeding the controlled watcher into the
+Swift decoder and presentation model produced all eight glyph combinations,
+cleared back to icon only and rejected the old version as incompatible. Four
+additional interoperability tests passed on nine exact frames captured from
+the installed `b8d545f` producer, including a live server with zero sessions.
+Swift frontend parsing included the app and views; it does not type-check
+SwiftUI or exercise the closed status item.
+
+**The unfiltered Linux run did not pass.** It reported an executable URL
+validation difference and the activity test runner exited on signal 11 during
+an EOF test. A separate run of the 25 command/transport tests completed:
+23 passed, with failures for URL validation and signal versus EOF. The
+`a82e032` baseline also failed those assertions and showed intermittent
+pipe-drain timeouts. The signal 11 was not established as a baseline failure.
+The macOS tests remain unchanged for these cases.
+
+### Outstanding verification
+
+**Hosted macOS CI: PENDING.** No push was approved or made. There is no new
+run, runner/toolchain result or extracted release artifact to report.
+**Desktop: PENDING.** Follow the [isolated acceptance checklist](../macos/ACCEPTANCE.md)
+for Finder, real SSH/Lima and mixed setup, closed rendering, accessibility,
+settings, wake, network recovery, cleanup and macOS 13. Native process
+verification on Darwin has not been exercised.
 
 ## Deferred: native macOS notifications
 
