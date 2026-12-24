@@ -1,6 +1,6 @@
 # Workmux activity and notifications: architectural review and redesign
 
-**Status: Design approved, not implemented.** The findings describe `4046637`,
+**Status: Design approved. Implementation tracked in the epic.** The findings describe `4046637`,
 after the revert of `3f33126` (binary macOS menu symbols). The [implementation
 epic](activity-menu-epic.md) defines the approved behavior, milestones, and
 acceptance criteria. Tmux integration, layouts, navigation, and team management

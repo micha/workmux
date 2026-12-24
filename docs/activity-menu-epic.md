@@ -1,6 +1,6 @@
 # Epic: Workmux activity, notifications, and the macOS menu
 
-**Status: Plan approved. Implementation not started.** The [design review](activity-redesign.md)
+**Status: Approved. M0 complete; implementation in progress.** The [design review](activity-redesign.md)
 explains the architecture. This epic defines the work and acceptance criteria.
 [Version 1 results](#version-1-archive) are historical, not evidence for this redesign.
 
@@ -151,16 +151,28 @@ boundary in M0 rather than editing the same view concurrently.
 
 **Integration lead · No dependencies.**
 
-- [ ] Turn the behavior table into deterministic cases with input facts, visible
+- [x] Turn the behavior table into deterministic cases with input facts, visible
   rows, glyphs, counts, and independent notification decisions. Include linked
   locations, team context thresholds, stale publishers, and empty versus failed reads.
-- [ ] Specify the private publisher operations and the single version 2 snapshot
+- [x] Specify the private publisher operations and the single version 2 snapshot
   schema. Agree on source-state and menu-action interfaces. Supply synthetic
   Python/Swift examples in `tests/fixtures/activity/`, including invalid frames.
-- [ ] Define a controlled producer and closed-menu test using isolated settings.
+- [x] Define a controlled producer and closed-menu test using isolated settings.
   Record the existing questionnaire and rendering failures as reproduced, not
   reproduced, or pending. Do not assume a common cause or block fixture work on
   access to a desktop.
+
+[Frozen contracts, test index and controlled producer](../tests/fixtures/activity/README.md).
+Baseline at `a82e032`, Linux, tmux 3.8, Node 24.22.2: **reproduced** the
+visibility loss on a private detached server. The selected window had only
+`*` in its flags. A working report gave one working agent; replacing it with
+the attention report used by Pi's prompt handler gave an empty v1 list. The
+existing Node fixture passed 212 checks, including the active prompt → attention
+mapping. This isolates host filtering, not a real questionnaire or terminal
+banner. **Pending:** the original missed desktop notification, an actual open
+questionnaire across the full stack, and the reported closed-item rendering
+failure on macOS. No common cause established. The synthetic examples replace
+v1 directly; the old Swift consumer is not expected to pass them before M5.
 
 ### M1 — Separate host facts from visible rows
 

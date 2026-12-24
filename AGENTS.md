@@ -125,8 +125,10 @@
 - Agent state is explicit pane-local metadata, not inferred from command names.
   Aggregate reports and native alerts in a batched snapshot; never resolve every
   pane with separate subprocesses on each sidebar refresh. Ignore stale process
-  IDs and dead panes. Attention/finished states classify pending native alerts;
-  hide them when alerts are cleared, while working stays visible independently.
+  IDs and dead panes. Follow the [activity contracts](tests/fixtures/activity/README.md).
+  Working and a live blocking question (attention) are independent of alerts.
+  Only settlements classify pending native alerts; clearing hides those passive
+  rows or restores verified team idle. Preserve masked window alerts separately.
   Keep live registered team members visible when idle, ordered lead/teammate 1/
   teammate 2 and styled dim without a status symbol; non-team idle agents stay
   hidden. Verify membership against window assignments, launch and registration
@@ -147,7 +149,7 @@
   Keep window-status priority aggregation separate.
 - Tree rows and click targets use stable session/window IDs, not rendered indexes
   or names. Prefer attention over working over finished when agents share a window.
-- Pi state reports must be serialized and best-effort so a missing workmux command
+- Pi state reports must be bounded (one in flight plus newest) so a missing command
   or closed pane does not block the agent. Use blocking UI prompt and final
   settlement events, not low-level run-end events. Sanitize terminal payloads;
   neither report state nor emit escapes in non-interactive/RPC modes. Desktop

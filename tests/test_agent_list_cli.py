@@ -1,9 +1,7 @@
-"""Machine-only CLI and shared producer/consumer fixture contracts."""
+"""Machine-only agent list CLI."""
 
 import io
-import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -54,52 +52,6 @@ class AgentListCliTests(unittest.TestCase):
                 self.assertEqual(main(["agent", "list", "--json"]), 1)
             self.assertEqual(output.getvalue(), b"")
             self.assertEqual(errors.getvalue(), "workmux: bounded query failed\n")
-
-
-class ActivityFixtureTests(unittest.TestCase):
-    fixtures = Path(__file__).parent / "fixtures" / "activity"
-    fields = {"session_id", "session_name", "window_id", "window_index", "window_name", "pane_id",
-              "pane_index", "title", "state", "team_context"}
-
-    def test_shared_examples_are_exact_compact_utf8_frames_with_public_fields_only(self):
-        files = sorted(self.fixtures.glob("*.json"))
-        self.assertEqual([path.name for path in files],
-                         ["empty.json", "multiple-linked.json", "renamed-nullable.json"])
-        for path in files:
-            with self.subTest(fixture=path.name):
-                raw = path.read_bytes()
-                self.assertTrue(raw.endswith(b"\n"))
-                self.assertEqual(raw.count(b"\n"), 1)
-                data = json.loads(raw.decode("utf-8"))
-                self.assertEqual(set(data), {"version", "agents"})
-                self.assertEqual(data["version"], 1)
-                self.assertEqual(encode_snapshot(data), raw)
-                locations = set()
-                for row in data["agents"]:
-                    self.assertEqual(set(row), self.fields)
-                    self.assertIn(row["state"], ("attention", "working", "finished", "idle"))
-                    location = (row["session_id"], row["window_id"], row["pane_id"])
-                    self.assertNotIn(location, locations)
-                    locations.add(location)
-                    for value in row.values():
-                        if isinstance(value, str):
-                            self.assertFalse(any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value))
-
-    def test_shared_examples_preserve_linked_identity_renames_and_nullable_labels(self):
-        multiple = json.loads((self.fixtures / "multiple-linked.json").read_bytes())
-        renamed = json.loads((self.fixtures / "renamed-nullable.json").read_bytes())["agents"][0]
-        first = multiple["agents"][0]
-        self.assertEqual({row["state"] for row in multiple["agents"]},
-                         {"attention", "working", "finished", "idle"})
-        self.assertEqual([row["session_id"] for row in multiple["agents"] if row["pane_id"] == "%7"],
-                         ["$1", "$3"])
-        for key in ("session_id", "window_id", "pane_id"):
-            self.assertEqual(renamed[key], first[key])
-        for key in ("session_name", "window_index", "window_name"):
-            self.assertNotEqual(renamed[key], first[key])
-        for key in ("pane_index", "title", "team_context"):
-            self.assertIsNone(renamed[key])
-        self.assertEqual(json.loads((self.fixtures / "empty.json").read_bytes())["agents"], [])
 
 
 if __name__ == "__main__":
