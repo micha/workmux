@@ -121,13 +121,16 @@ class QuestionnaireTests(unittest.TestCase):
 
             eventually(matches, f'{phase} wire facts and visibility')
             eventually(sidebar_matches, f'{phase} sidebar rows')
+            self.assertEqual(json.loads(t('show-options', '-pqv', '-t', pane, '@workmux-agent'))['phase'], phase)
             self.assertEqual(self.events(), ['ready', 'attempted'] + (['answered'] if phase == 'working' else []))
 
         # A detached server retains bells even in its selected window. Clear
         # natively and recheck both selected and unselected, without a new event.
         eventually(lambda: '!' in t('display-message', '-pt', pane, '#{window_flags}'), 'native bell')
         check('waiting', True)
-        t('select-window', '-t', control, ';', 'select-window', '-t', window)
+        t('select-window', '-t', control)
+        check('waiting', True)
+        t('select-window', '-t', window)
         # A second agent forces proof that the sidebar has sampled the cleared
         # flags, not just retained its last render from before selection.
         peer = t('split-window', '-dhP', '-F', '#{pane_id}', '-t', pane, 'sleep 120')

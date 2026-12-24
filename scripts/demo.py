@@ -98,16 +98,16 @@ def main() -> None:
                 if name == "website":
                     tmux.report_agent_state(content, "working")
             background = [(tmux.new_window(primary, name), title, state) for name, title, state in (
-                ("review", "Pi · ready for review", "finished"),
-                ("plan", "Pi · awaiting input", "attention"),
+                ("review", "Pi · ready for review", "completed"),
+                ("plan", "Pi · awaiting input", "waiting"),
                 ("logs", "Build logs", None),
             )]
             tmux.run("select-window", "-t", primary)
             tmux.run("select-pane", "-t", primary)
             for pane, title, state in background:
+                display(tmux, pane, title, [f"  {title}"], project / "main", bell=state != "waiting")
                 if state:
                     tmux.report_agent_state(pane, state)
-                display(tmux, pane, title, [f"  {title}"], project / "main", bell=True)
             tmux.run("set-option", "-g", "status-style", "bg=default,fg=colour245")
             tmux.run("set-option", "-g", "window-status-current-style", "bold,fg=colour117,bg=colour236")
             tmux.run("set-option", "-g", "pane-border-style", "fg=colour238")

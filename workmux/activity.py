@@ -59,7 +59,7 @@ def agent_snapshot(tmux: Tmux) -> dict:
                          "list-panes -a -F " + quote_tmux("P\t" + _activity_format()), ";",
                          "display-message", "-p", "I\t" + _SERVER)
     sessions, panes, identities = [], [], []
-    session_ids = set()
+    session_ids, pane_sessions = set(), set()
     for line in output.split("\n"):
         tag, _, row = line.partition("\t")
         if tag == "S":
@@ -80,6 +80,7 @@ def agent_snapshot(tmux: Tmux) -> dict:
                     or (fields[14] != "" and (not re.fullmatch(r"[0-9]{1,19}", fields[14])
                                              or int(fields[14]) > (1 << 63) - 1))):
                 raise WorkmuxError("Cannot decode the selected tmux activity read.")
+            pane_sessions.add(fields[6])
             panes.append(row)
         elif tag == "I":
             identities.append(row)
@@ -89,7 +90,7 @@ def agent_snapshot(tmux: Tmux) -> dict:
         raise WorkmuxError("Cannot identify the selected tmux server incarnation.")
     identity_fields = identities[0].split("\t")
     if (len(identity_fields) != 3 or not re.fullmatch(r"[0-9]{1,9}", identity_fields[2])
-            or int(identity_fields[2]) != len(sessions) or bool(sessions) != bool(panes)):
+            or int(identity_fields[2]) != len(sessions) or session_ids != pane_sessions):
         raise WorkmuxError("Incomplete tmux activity read.")
     server_id, server_pid, server_process = _server_incarnation("\t".join(identity_fields[:2]))
     managed = _sessions("\n".join(sessions))

@@ -131,6 +131,8 @@ class ActivityProjectionTests(unittest.TestCase):
             with self.assertRaisesRegex(WorkmuxError, "query failed"):
                 agent_snapshot(Tmux())
         for output in ("", session(), "I\t100\t1000\t1",
+                       "\n".join([session(), pane(sid="$2"), "I\t100\t1000\t1"]),
+                       "\n".join([session(), session("$2"), pane(), "I\t100\t1000\t2"]),
                        "I\t100\t1000\t0\nI\t100\t1000\t0", "I\tbad\t1000\t0",
                        "S\tbroken\nI\t100\t1000\t1", "P\tbroken\nI\t100\t1000\t0"):
             with self.subTest(output=output), patch.object(Tmux, "read", return_value=output):
