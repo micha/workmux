@@ -335,6 +335,9 @@ export default function(pi) {
                 self.tmux.run("kill-session", "-t", "saved")
 
     def test_no_session_unknown_launch_and_draft_do_not_restart(self):
+        # Reuse this private server. Otherwise each new-session can connect to
+        # the previous case's server while it exits after its last kill-session.
+        self.tmux.run("start-server", ";", "set-option", "-s", "exit-empty", "off")
         for name, args, expected in (("ephemeral", ("--no-session",), "Skipped: no saved session"),
                                      ("explicit-missing", ("--session", str(self.root / "never existed.jsonl")), "Skipped: unsupported launch"),
                                      ("session-id", ("--session-id", "fresh-selector"), "Skipped: unsupported launch"),
