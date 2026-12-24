@@ -203,7 +203,8 @@ final class MenuPresentationTests: XCTestCase {
     }
 
     func testEveryTypedFailureHasPayloadFreeExplanationAndOneRecoveryAction() {
-        let reasons: [SourceFailure.Reason] = [.launchFailed, .decodingFailed, .unsupportedVersion,
+        let reasons: [SourceFailure.Reason] = [.launchFailed, .workmuxNotFound, .tmuxNotFound,
+            .lookupFailed, .decodingFailed, .unsupportedVersion,
             .timedOut, .endOfFile, .exited(status: 255), .signalled(signal: 15),
             .readFailed(stream: .stderr, code: 5), .cancelled]
         for reason in reasons {
@@ -215,6 +216,37 @@ final class MenuPresentationTests: XCTestCase {
             XCTAssertEqual(source.recoveryAction, .retry)
             XCTAssertEqual(source.recoveryActionTitle, "Retry Now")
         }
+    }
+
+    func testKnownMissingToolsAndUnknownLookupExplainOnlyVerifiedFacts() throws {
+        let cases: [(SourceFailure.Reason, SourceFailure.Recovery, String, String)] = [
+            (.workmuxNotFound, .edit, "Workmux not found on the source. Check the executable path.", "Edit Source…"),
+            (.tmuxNotFound, .edit, "tmux not found on the source. Install tmux or correct its PATH.", "Edit Source…"),
+            (.lookupFailed, .retry, "Tool lookup failed. Check the connection and source settings.", "Retry Now")
+        ]
+        for (reason, recovery, description, action) in cases {
+            let state = SourceState.retrying(SourceFailure(reason: reason, recovery: recovery), retryAt: .seconds(5))
+            let failed = MenuSource(id: "other", label: "Private source label", state: state)
+            let menu = MenuPresentation(sources: [try source(fixture: "working"), failed])
+            XCTAssertEqual(failed.failureDescription, description)
+            XCTAssertEqual(failed.recoveryActionTitle, action)
+            XCTAssertEqual(failed.recoveryAction, recovery)
+            XCTAssertEqual(failed.state, state)
+            XCTAssertTrue(failed.statusDescription.contains("Reconnecting"))
+            XCTAssertFalse(description.lowercased().contains("authentication"))
+            XCTAssertFalse(description.contains("Private source label"))
+            XCTAssertEqual(menu.menuBarText, "♥ ? 1")
+            XCTAssertEqual(menu.counts, ActivityCounts(working: 1))
+            XCTAssertTrue(failed.sessions.isEmpty)
+        }
+    }
+
+    func testTimeoutExplanationDoesNotClaimAWatchSpecificDeadline() {
+        let failed = MenuSource(id: "source", label: "Source", state: .retrying(
+            SourceFailure(reason: .timedOut, recovery: .retry), retryAt: .seconds(1)))
+        XCTAssertEqual(failed.failureDescription, "The source did not respond in time.")
+        XCTAssertEqual(failed.recoveryActionTitle, "Retry Now")
+        XCTAssertFalse(failed.failureDescription?.contains("30") ?? true)
     }
 
     func testNoSourcesIdleAndLiveEmptyRemainAccessibleDistinctStates() throws {

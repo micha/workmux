@@ -42,9 +42,12 @@ public struct MenuSource: Identifiable, Equatable, Sendable {
         guard let failure else { return nil }
         switch failure.reason {
         case .launchFailed: return "Unable to launch watcher. Check the Workmux executable."
+        case .workmuxNotFound: return "Workmux not found on the source. Check the executable path."
+        case .tmuxNotFound: return "tmux not found on the source. Install tmux or correct its PATH."
+        case .lookupFailed: return "Tool lookup failed. Check the connection and source settings."
         case .decodingFailed: return "Invalid activity data received."
         case .unsupportedVersion: return "Incompatible activity version. Update Workmux on the source and this app."
-        case .timedOut: return "No activity received for 30 seconds."
+        case .timedOut: return "The source did not respond in time."
         case .endOfFile: return "The activity stream closed."
         case .exited(let status): return "Watcher exited (status \(status))."
         case .signalled(let signal): return "Watcher stopped (signal \(signal))."
@@ -234,6 +237,7 @@ public struct MenuPresentation: Equatable, Sendable {
         guard sources.contains(where: \.isLive) else {
             return sources.isEmpty ? "No sources configured" : "Agent counts unknown"
         }
+        let counts = counts
         return "\(counts.working) working · \(counts.attention) needs attention · \(counts.finished) finished"
     }
 
