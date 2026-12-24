@@ -93,7 +93,8 @@ shell's PATH is available. Paths are literal; don't use `~` or shell variables.
 
 ## Read the menu
 
-The app icon is always first. Each category appears **once**, in this order:
+The [Lucide Bot](https://lucide.dev/icons/bot) icon is always first. Each
+activity category appears **once**, in this order:
 
 | Glyph | Meaning |
 | --- | --- |

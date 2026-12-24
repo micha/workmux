@@ -32,10 +32,11 @@ trap 'rm -rf -- "$staging"; rm -f -- "$pending"' EXIT
 swift build --package-path "$root/macos" --configuration release --arch "$architecture" --product WorkmuxMenu
 binary_directory=$(swift build --package-path "$root/macos" --configuration release --arch "$architecture" --show-bin-path)
 app="$staging/WorkmuxMenu.app"
-mkdir -p -- "$app/Contents/MacOS"
+mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -- "$binary_directory/WorkmuxMenu" "$app/Contents/MacOS/WorkmuxMenu"
 chmod 755 "$app/Contents/MacOS/WorkmuxMenu"
 cp -- "$root/macos/Resources/Info.plist" "$app/Contents/Info.plist"
+cp -- "$root/macos/Resources/Lucide-ISC.txt" "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :WorkmuxRevision $revision" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :WorkmuxArchitecture $architecture" "$app/Contents/Info.plist"
 /usr/bin/plutil -lint "$app/Contents/Info.plist"
@@ -52,6 +53,7 @@ extracted="$unpacked/WorkmuxMenu.app"
 plist="$extracted/Contents/Info.plist"
 executable="$extracted/Contents/MacOS/WorkmuxMenu"
 /usr/bin/plutil -lint "$plist"
+cmp "$root/macos/Resources/Lucide-ISC.txt" "$extracted/Contents/Resources/Lucide-ISC.txt"
 test -x "$executable"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = WorkmuxMenu
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$plist")" = APPL

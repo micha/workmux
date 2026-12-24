@@ -23,7 +23,7 @@ public struct WorkmuxMenuLabel: View {
 
     public var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "rectangle.3.group")
+            LucideBot()
             if !presentation.menuBarText.isEmpty {
                 Text(verbatim: presentation.menuBarText)
                     .monospacedDigit()
@@ -33,6 +33,32 @@ public struct WorkmuxMenuLabel: View {
         .accessibilityLabel(Text(verbatim: presentation.accessibilityLabel))
         .accessibilityIdentifier("workmux.menu-bar-label")
         .help(Text(verbatim: presentation.accessibilityLabel))
+    }
+}
+
+/// Lucide Bot, drawn in its 24-unit view box. See Resources/Lucide-ISC.txt.
+@MainActor
+private struct LucideBot: View {
+    var body: some View {
+        let scale: CGFloat = 0.8
+        Path { path in
+            path.move(to: CGPoint(x: 12, y: 8))
+            path.addLine(to: CGPoint(x: 12, y: 4))
+            path.addLine(to: CGPoint(x: 8, y: 4))
+            path.addRoundedRect(in: CGRect(x: 4, y: 8, width: 16, height: 12),
+                                cornerSize: CGSize(width: 2, height: 2), style: .circular)
+            for x: CGFloat in [2, 20] {
+                path.move(to: CGPoint(x: x, y: 14))
+                path.addLine(to: CGPoint(x: x + 2, y: 14))
+            }
+            for x: CGFloat in [9, 15] {
+                path.move(to: CGPoint(x: x, y: 13))
+                path.addLine(to: CGPoint(x: x, y: 15))
+            }
+        }
+        .applying(CGAffineTransform(scaleX: scale, y: scale))
+        .stroke(style: StrokeStyle(lineWidth: 2 * scale, lineCap: .round, lineJoin: .round))
+        .frame(width: 24 * scale, height: 24 * scale)
     }
 }
 
