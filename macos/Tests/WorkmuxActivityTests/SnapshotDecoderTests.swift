@@ -187,6 +187,49 @@ final class SnapshotDecoderTests: XCTestCase {
         assertRejected(try encode(object), as: .invalidSnapshot)
     }
 
+    func testContradictoryLocalFactsCannotContributeProjectedActivity() throws {
+        let invalid: [(String, String?, String?, String?, String?)] = [
+            ("working", nil, "stale", nil, "working"),
+            ("waiting", nil, "stale", "lead", "attention"),
+            ("idle", nil, "stale", "lead", nil),
+            ("waiting", nil, nil, "lead", nil),
+            ("idle", "completed", nil, "lead", "idle"),
+            ("idle", nil, nil, "lead", "working"),
+            ("idle", nil, "current", nil, "idle"),
+            ("working", nil, "current", "lead", "idle"),
+            ("waiting", nil, "current", nil, "working"),
+            ("idle", "completed", "current", nil, "attention"),
+            ("idle", "error", "current", nil, "finished"),
+            ("working", nil, "manual", nil, "attention"),
+            ("working", nil, "current", nil, "finished")
+        ]
+        for (phase, settlement, health, role, state) in invalid {
+            assertRejected(try factsFrame(phase: phase, settlement: settlement, health: health,
+                                          role: role, state: state), as: .invalidSnapshot)
+        }
+    }
+
+    func testNecessaryFactChecksNeverRequireVisibilityOrInterpretAlerts() throws {
+        let valid: [(String, String?, String?, String?, String?)] = [
+            ("working", nil, "current", nil, nil),
+            ("waiting", nil, "manual", nil, nil),
+            ("idle", "completed", "current", nil, nil),
+            ("working", nil, "stale", "lead", nil),
+            ("waiting", nil, "stale", "lead", "idle"),
+            ("idle", nil, nil, "lead", nil),
+            ("idle", nil, nil, "lead", "idle"),
+            ("idle", "completed", "current", nil, "finished"),
+            ("idle", "error", "current", nil, "attention"),
+            ("idle", "interrupted", "manual", nil, "attention")
+        ]
+        for (phase, settlement, health, role, state) in valid {
+            let snapshot = try SnapshotDecoder.decode(factsFrame(
+                phase: phase, settlement: settlement, health: health, role: role, state: state))
+            XCTAssertTrue(snapshot.alerts.isEmpty) // The consumer does not redo alert filtering.
+            XCTAssertEqual(snapshot.agents[0].state?.rawValue, state)
+        }
+    }
+
     func testInvalidTopLevelAndAlertFieldsAreRejected() throws {
         let invalidTopLevel: [(String, Any)] = [
             ("version", NSNull()), ("version", true), ("version", "2"),
@@ -274,6 +317,19 @@ final class SnapshotDecoderTests: XCTestCase {
         XCTAssertNoThrow(try SnapshotDecoder.decode(payload + Data([10])))
         assertRejected(payload + Data([32]), as: .frameTooLarge)
         assertRejected(payload + Data([32, 10]), as: .frameTooLarge)
+    }
+
+    private func factsFrame(
+        phase: String, settlement: String?, health: String?, role: String?, state: String?
+    ) throws -> Data {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: fixtureData("renamed-nullable")) as? [String: Any])
+        var agents = try XCTUnwrap(object["agents"] as? [[String: Any]])
+        agents[0]["phase"] = phase
+        for (key, value) in [("settlement", settlement), ("health", health), ("role", role), ("state", state)] {
+            agents[0][key] = value.map { $0 as Any } ?? NSNull()
+        }
+        object["agents"] = agents
+        return try encode(object)
     }
 
     private func exampleObject() throws -> [String: Any] {

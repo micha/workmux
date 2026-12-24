@@ -207,6 +207,9 @@ final class ActivityReducerTests: XCTestCase {
             var row = original
             row["session_id"] = "$\(index + 1)"
             row["state"] = state.map { $0.rawValue as Any } ?? NSNull()
+            row["phase"] = state == .working ? "working" : state == .attention ? "waiting" : "idle"
+            row["settlement"] = state == .finished ? "completed" : NSNull()
+            row["role"] = state == .idle ? "lead" : NSNull()
             return row
         }
         return try SnapshotDecoder.decode(JSONSerialization.data(withJSONObject: object))

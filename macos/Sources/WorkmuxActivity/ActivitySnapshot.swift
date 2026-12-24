@@ -79,7 +79,9 @@ public struct ActivityAgent: Decodable, Equatable, Sendable {
               teamContext.map({ $0.isFinite && $0 >= 0 }) ?? true,
               phase == .idle || settlement == nil,
               role != nil || teamContext == nil,
-              health != nil || role != nil else {
+              health != nil || role != nil,
+              Self.hasConsistentFacts(phase: phase, settlement: settlement,
+                                      health: health, role: role, state: state) else {
             throw SnapshotError.invalidSnapshot
         }
         self.sessionID = sessionID
@@ -96,6 +98,36 @@ public struct ActivityAgent: Decodable, Equatable, Sendable {
         self.role = role
         self.teamContext = teamContext
         self.state = state
+    }
+
+    /// Check only necessary local preconditions. In particular, valid facts do
+    /// not require a visible row: host visibility and native alerts stay opaque.
+    private static func hasConsistentFacts(
+        phase: ActivityPhase,
+        settlement: ActivitySettlement?,
+        health: ActivityHealth?,
+        role: ActivityRole?,
+        state: ActivityState?
+    ) -> Bool {
+        if health == nil && (phase != .idle || settlement != nil) { return false }
+        if health == .stale {
+            guard phase != .idle,
+                  state == nil || (role != nil && state == .idle) else { return false }
+        }
+        let currentReport = health == .current || health == .manual
+        switch state {
+        case nil:
+            return true
+        case .idle:
+            return role != nil && (phase == .idle || health == .stale)
+        case .working:
+            return currentReport && phase == .working
+        case .finished:
+            return currentReport && phase == .idle && settlement == .completed
+        case .attention:
+            return currentReport && (phase == .waiting
+                || (phase == .idle && (settlement == .error || settlement == .interrupted)))
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
